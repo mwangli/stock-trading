@@ -1,4 +1,4 @@
-# AI_GENERATE_START -
+# AI_GENERATE_START- ---
 from __future__ import annotations
 
 import logging
@@ -12,7 +12,7 @@ from contextvars import copy_context
 from decimal import Decimal
 from datetime import date, timedelta, time as datetime_time
 from io import StringIO
-from threading import Lock
+from threading import Event, Lock
 from types import TracebackType
 from typing import Any, Protocol, TypeVar
 from urllib.error import HTTPError, URLError
@@ -28,7 +28,7 @@ from stock_trading.broker.captcha import BaiduCaptchaSolver
 from stock_trading.broker.client import ZXBrokerClient
 from stock_trading.broker.models import BrokerMinuteSeries
 from stock_trading.config import AppConfig
-from stock_trading.market.domain import trading_dates_between
+from stock_trading.market.domain import shanghai_now, trading_dates_between
 from stock_trading.market.models import DailyBar, MinuteBar, StockBasic
 from stock_trading.market.storage import ParquetMarketStore
 import stock_trading.market.quality as quality
@@ -740,7 +740,7 @@ class BaoStockMarketProvider:
 
 
 class ZXBrokerMarketProvider:
-    """将券商分时价点转换并保存为统一 1 分钟标准行情。"""
+    """将券商分时价点转换并保存为历史、当日共用的 1 分钟行情。"""
 
     name = "zxbroker"
 
@@ -753,6 +753,7 @@ class ZXBrokerMarketProvider:
         self._request_interval_seconds = config.minute_market_request_interval_seconds
         self._last_request_started_at = 0.0
         self._rate_lock = Lock()
+        self._stop_event = Event()
 
     def sync_stock_basics(
         self, store: ParquetMarketStore, snapshot_date: date
@@ -792,7 +793,11 @@ class ZXBrokerMarketProvider:
         start_date: date,
         end_date: date,
     ) -> dict[str, object]:
-        completed_code_dates = 0
+        self._stop_event.clear()
+        completed_morning_code_dates = 0
+        completed_full_day_code_dates = 0
+        completed_target_code_dates = 0
+        incomplete_code_dates = 0
         skipped_code_dates = 0
         empty_code_dates = 0
         rows = 0
@@ -801,7 +806,12 @@ class ZXBrokerMarketProvider:
         codes_by_date = _minute_codes_by_trade_date(
             store, codes, start_date, end_date
         )
-        complete_dates_by_code: dict[str, set[date]] = {}
+        target_dates_by_code: dict[str, list[date]] = defaultdict(list)
+        for trade_date, date_codes in codes_by_date.items():
+            for code in date_codes:
+                target_dates_by_code[code].append(trade_date)
+        morning_dates_by_code: dict[str, set[date]] = {}
+        full_dates_by_code: dict[str, set[date]] = {}
         set_log_context(
             step="2/2 1分钟线检查",
             progress=f"0/{len(codes)}",
@@ -814,8 +824,11 @@ class ZXBrokerMarketProvider:
             len(codes),
         )
         for checked, code in enumerate(codes, start=1):
-            complete_dates_by_code[code] = quality.minute1_raw_complete_dates(store,
-                code, start_date, end_date
+            morning_dates_by_code[code] = quality.minute1_raw_complete_dates(
+                store, code, start_date, end_date, full_day=False
+            )
+            full_dates_by_code[code] = quality.minute1_raw_complete_dates(
+                store, code, start_date, end_date, full_day=True
             )
             set_log_context(
                 step="2/2 1分钟线检查",
@@ -824,118 +837,102 @@ class ZXBrokerMarketProvider:
             )
             if should_log_progress(checked, len(codes)):
                 LOGGER.info(
-                    "1分钟线断点检查进度：已检查=%d/%d；完整股票日期=%d",
+                    "1分钟线断点检查进度：已检查=%d/%d；上午完整=%d；全日完整=%d",
                     checked,
                     len(codes),
-                    sum(len(values) for values in complete_dates_by_code.values()),
+                    sum(len(values) for values in morning_dates_by_code.values()),
+                    sum(len(values) for values in full_dates_by_code.values()),
                 )
-        LOGGER.info(
-            "1分钟线断点检查完成：已检查=%d；完整股票日期=%d",
-            len(codes),
-            sum(len(values) for values in complete_dates_by_code.values()),
-        )
         target_code_dates = sum(len(values) for values in codes_by_date.values())
-        ordered_dates = sorted(codes_by_date, reverse=True)
-        with ThreadPoolExecutor(max_workers=self._workers) as executor:
-            for date_index, trade_date in enumerate(ordered_dates, start=1):
-                date_codes = codes_by_date[trade_date]
-                missing_codes = [
-                    code
-                    for code in date_codes
-                    if trade_date not in complete_dates_by_code[code]
-                ]
-                skipped_code_dates += len(date_codes) - len(missing_codes)
-                with log_context(
-                    progress=f"{date_index}/{len(ordered_dates)}",
-                    target=trade_date.isoformat(),
-                ):
-                    LOGGER.info(
-                        "1分钟线日期批次开始：日期=%s；目标股票=%d；已有完整=%d；"
-                        "待采=%d；并发=%d；全局间隔=%.2f秒",
-                        trade_date,
-                        len(date_codes),
-                        len(date_codes) - len(missing_codes),
-                        len(missing_codes),
-                        self._workers,
-                        self._request_interval_seconds,
+        now = shanghai_now()
+        pending_by_code_month: dict[tuple[str, str], list[date]] = defaultdict(list)
+        for code, target_dates in target_dates_by_code.items():
+            for trade_date in sorted(target_dates, reverse=True):
+                requires_full_day = trade_date < now.date() or (
+                    trade_date == now.date() and now.time() >= datetime_time(15, 0)
+                )
+                complete = (
+                    trade_date in full_dates_by_code[code]
+                    if requires_full_day
+                    else trade_date in morning_dates_by_code[code]
+                )
+                if complete:
+                    skipped_code_dates += 1
+                else:
+                    pending_by_code_month[(code, trade_date.strftime("%Y-%m"))].append(
+                        trade_date
                     )
-                    futures = {
-                        executor.submit(
-                            copy_context().run,
-                            self._collect_minute_date,
-                            store,
-                            code,
-                            trade_date,
-                        ): code
-                        for code in missing_codes
-                    }
-                    date_failures = 0
-                    date_empty = 0
-                    for completed, future in enumerate(
-                        as_completed(futures), start=1
-                    ):
-                        code = futures[future]
-                        failure_key = f"{code}@{trade_date.isoformat()}"
-                        try:
-                            result = future.result()
-                        except HTTPError as error:
-                            if error.code in {403, 429}:
-                                for pending in futures:
-                                    pending.cancel()
-                                raise RuntimeError(
-                                    "券商分钟行情触发访问限制，已停止采集："
-                                    f"HTTP {error.code}"
-                                ) from error
-                            failures[failure_key] = str(error)
-                            date_failures += 1
-                            LOGGER.warning(
-                                "1分钟线采集失败：股票=%s；日期=%s；原因=%s",
-                                code,
-                                trade_date,
-                                error,
-                            )
-                        except Exception as error:
-                            failures[failure_key] = str(error)
-                            date_failures += 1
-                            LOGGER.warning(
-                                "1分钟线采集失败：股票=%s；日期=%s；原因=%s",
-                                code,
-                                trade_date,
-                                error,
-                            )
-                        else:
-                            if result is None:
-                                empty_code_dates += 1
-                                date_empty += 1
-                                skipped_code_dates += 1
-                                continue
-                            written_rows, points = result
-                            complete_dates_by_code[code].add(trade_date)
-                            completed_code_dates += 1
-                            rows += written_rows
-                            minute_points += points
-                        if should_log_progress(completed, len(futures)):
-                            LOGGER.info(
-                                "1分钟线日期批次覆盖：日期=%s；完成=%d/%d",
-                                trade_date,
-                                completed,
-                                len(futures),
-                            )
+        batches = sorted(
+            pending_by_code_month.items(), key=lambda item: item[0][1], reverse=True
+        )
+        LOGGER.info(
+            "1分钟线断点检查完成：目标股票日期=%d；断点复用=%d；待采=%d；代码月份批次=%d",
+            target_code_dates,
+            skipped_code_dates,
+            target_code_dates - skipped_code_dates,
+            len(batches),
+        )
+        with ThreadPoolExecutor(max_workers=self._workers) as executor:
+            futures = {
+                executor.submit(
+                    copy_context().run,
+                    self._collect_minute_month,
+                    store,
+                    code,
+                    dates,
+                ): (code, month)
+                for (code, month), dates in batches
+            }
+            for completed, future in enumerate(as_completed(futures), start=1):
+                code, month = futures[future]
+                try:
+                    result = future.result()
+                except HTTPError as error:
+                    if error.code in {403, 429}:
+                        self._stop_event.set()
+                        for pending in futures:
+                            pending.cancel()
+                        raise RuntimeError(
+                            "券商分钟行情触发访问限制，已停止采集："
+                            f"HTTP {error.code}"
+                        ) from error
+                    result = {"failures": {f"{code}@{month}": str(error)}}
+                except Exception as error:
+                    result = {"failures": {f"{code}@{month}": str(error)}}
+                rows += int(result.get("rows", 0))
+                minute_points += int(result.get("minutePoints", 0))
+                completed_morning_code_dates += int(
+                    result.get("completedMorningCodeDates", 0)
+                )
+                completed_full_day_code_dates += int(
+                    result.get("completedFullDayCodeDates", 0)
+                )
+                completed_target_code_dates += int(
+                    result.get("completedTargetCodeDates", 0)
+                )
+                incomplete_code_dates += int(result.get("incompleteCodeDates", 0))
+                empty_code_dates += int(result.get("emptyCodeDates", 0))
+                failures.update(dict(result.get("failures", {})))
+                if should_log_progress(completed, len(futures)):
                     LOGGER.info(
-                        "1分钟线日期批次完成：日期=%s；采集成功=%d；无成交=%d；失败=%d",
-                        trade_date,
-                        len(missing_codes) - date_failures - date_empty,
-                        date_empty,
-                        date_failures,
+                        "1分钟线代码月份批次覆盖：股票=%s；月份=%s；完成=%d/%d",
+                        code,
+                        month,
+                        completed,
+                        len(futures),
                     )
         return {
             "provider": self.name,
             "execution": "thread-pool",
-            "progressUnit": "trade-date",
+            "progressUnit": "code-month",
             "rows": rows,
             "minutePoints": minute_points,
             "targetCodeDates": target_code_dates,
-            "completedCodeDates": completed_code_dates,
+            "pendingCodeDates": target_code_dates - skipped_code_dates,
+            "completedMorningCodeDates": completed_morning_code_dates,
+            "completedFullDayCodeDates": completed_full_day_code_dates,
+            "completedTargetCodeDates": completed_target_code_dates,
+            "incompleteCodeDates": incomplete_code_dates,
             "skippedCodeDates": skipped_code_dates,
             "emptyCodeDates": empty_code_dates,
             "failedCodeDates": len(failures),
@@ -944,24 +941,70 @@ class ZXBrokerMarketProvider:
             "failureSamples": dict(list(failures.items())[:20]),
         }
 
-    def _collect_minute_date(
+    def _collect_minute_month(
         self,
         store: ParquetMarketStore,
         code: str,
-        trade_date: date,
-    ) -> tuple[int, int] | None:
-        series = self._get_minute_series(code, trade_date)
-        values = _to_minute_bars(code, series)
-        if not values:
-            return None
-        store.write_minute1_history(code, values)
-        return len(values), len(series.points)
+        trade_dates: list[date],
+    ) -> dict[str, object]:
+        bars: list[MinuteBar] = []
+        minute_points = 0
+        completed_morning = 0
+        completed_full_day = 0
+        completed_target = 0
+        incomplete = 0
+        empty = 0
+        failures: dict[str, str] = {}
+        for trade_date in sorted(trade_dates, reverse=True):
+            if self._stop_event.is_set():
+                break
+            failure_key = f"{code}@{trade_date.isoformat()}"
+            try:
+                series = self._get_minute_series(code, trade_date)
+                values = _to_minute_bars(code, series)
+            except HTTPError:
+                raise
+            except Exception as error:
+                failures[failure_key] = str(error)
+                continue
+            minute_points += len(series.points)
+            if not values:
+                empty += 1
+                continue
+            bars.extend(values)
+            times = pd.Series([bar.bar_end for bar in values])
+            morning_complete = quality.minute1_time_points_complete(times, False)
+            full_complete = quality.minute1_time_points_complete(times, True)
+            completed_morning += int(morning_complete)
+            completed_full_day += int(full_complete)
+            required_full = trade_date < shanghai_now().date() or (
+                trade_date == shanghai_now().date()
+                and shanghai_now().time() >= datetime_time(15, 0)
+            )
+            if not (full_complete if required_full else morning_complete):
+                incomplete += 1
+            else:
+                completed_target += 1
+        if bars:
+            store.write_minute1_history(code, bars)
+        return {
+            "rows": len(bars),
+            "minutePoints": minute_points,
+            "completedMorningCodeDates": completed_morning,
+            "completedFullDayCodeDates": completed_full_day,
+            "completedTargetCodeDates": completed_target,
+            "incompleteCodeDates": incomplete,
+            "emptyCodeDates": empty,
+            "failures": failures,
+        }
 
     def _get_minute_series(
         self, code: str, trade_date: date
     ) -> BrokerMinuteSeries:
         for attempt in range(2):
             with self._rate_lock:
+                if self._stop_event.is_set():
+                    raise RuntimeError("券商分钟行情采集已停止")
                 elapsed = time.monotonic() - self._last_request_started_at
                 remaining = self._request_interval_seconds - elapsed
                 if self._last_request_started_at and remaining > 0:
@@ -1012,6 +1055,7 @@ def _minute_codes_by_trade_date(
     end_date: date,
 ) -> dict[date, list[str]]:
     calendar_dates = trading_dates_between(start_date, end_date)
+    today = shanghai_now().date()
     stocks = store.read_stock_basics()
     stocks["code"] = stocks["code"].astype(str).str.lower()
     result: dict[date, list[str]] = defaultdict(list)
@@ -1030,10 +1074,13 @@ def _minute_codes_by_trade_date(
             if pd.notna(stock["out_date"])
             else None
         )
+        historical_dates = quality.daily_trade_dates(store, code, start_date, end_date)
         for trade_date in calendar_dates:
             if (ipo_date and trade_date < ipo_date) or (
                 out_date and trade_date > out_date
             ):
+                continue
+            if trade_date < today and trade_date not in historical_dates:
                 continue
             result[trade_date].append(code)
     return dict(result)
@@ -1047,7 +1094,7 @@ def _to_minute_bars(
         for point in series.points
         if (
             datetime_time(9, 30) <= point.timestamp.time() <= datetime_time(11, 30)
-            or datetime_time(13, 0) <= point.timestamp.time() <= datetime_time(15, 0)
+            or datetime_time(13, 1) <= point.timestamp.time() <= datetime_time(15, 0)
         )
         and point.price > 0
     ]
@@ -1063,7 +1110,10 @@ def _to_minute_bars(
             volume=Decimal(point.volume_lots * 100),
             amount=point.amount,
             interval_minutes=1,
+            average_price=point.average_price,
+            preclose=series.pre_close,
+            source_contract="citics-minute1-v1",
         )
         for point in regular
     ]
-# AI_GENERATE_END -
+# AI_GENERATE_END- ---

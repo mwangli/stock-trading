@@ -1,4 +1,4 @@
-# AI_GENERATE_START------------- ---------
+# AI_GENERATE_START------------------- ---------
 from __future__ import annotations
 
 import calendar
@@ -265,11 +265,13 @@ def backtests_command(
     force: bool = False,
     model_id: str | None = None,
     backtest_id: str | None = None,
-    exit_position: int | None = None,
-    exit_fallback_position: int = 20,
+    retain_rank_limit: int | None = None,
+    fallback_retain_rank_limit: int = 20,
     rank_grace_days: int = 1,
     max_holding_days: int | None = None,
     capital: int | None = None,
+    slippage_bps: float = 10.0,
+    order_fee: float | None = None,
     config_path: str | None = None,
 ) -> None:
     from stock_trading.research.workflows import run_backtest_pipeline
@@ -297,8 +299,15 @@ def backtests_command(
                             spec,
                             force=force,
                             backtest_id=backtest_id,
-                            exit_position=strategy.get("exitPosition", exit_position),
-                            exit_fallback_position=int(strategy.get("exitFallbackPosition", exit_fallback_position)),
+                            retain_rank_limit=strategy.get(
+                                "retainRankLimit", retain_rank_limit
+                            ),
+                            fallback_retain_rank_limit=int(
+                                strategy.get(
+                                    "fallbackRetainRankLimit",
+                                    fallback_retain_rank_limit,
+                                )
+                            ),
                             rank_grace_days=int(strategy.get("rankGraceDays", rank_grace_days)),
                             max_holding_days=(
                                 None
@@ -309,6 +318,14 @@ def backtests_command(
                                 None
                                 if strategy.get("capital", capital) is None
                                 else int(strategy.get("capital", capital))
+                            ),
+                            slippage_bps=float(
+                                strategy.get("slippageBps", slippage_bps)
+                            ),
+                            order_fee=(
+                                None
+                                if strategy.get("orderFee", order_fee) is None
+                                else float(strategy.get("orderFee", order_fee))
                             ),
                         )
                     )
@@ -328,11 +345,13 @@ def backtests_command(
             "force": force,
             "model": model_id,
             "backtestId": backtest_id,
-            "exitPosition": exit_position,
-            "exitFallbackPosition": exit_fallback_position,
+            "retainRankLimit": retain_rank_limit,
+            "fallbackRetainRankLimit": fallback_retain_rank_limit,
             "rankGraceDays": rank_grace_days,
             "maxHoldingDays": max_holding_days,
             "capital": capital,
+            "slippageBps": slippage_bps,
+            "orderFee": order_fee,
         },
         run,
         result_summary=lambda value: (
@@ -358,6 +377,24 @@ def rank_command(
             business_date,
         ),
         result_summary=_summarize_rank,
+    )
+
+
+def stability_command(force: bool = False, model_id: str | None = None) -> None:
+    from stock_trading.research.workflows import run_stability_evaluation
+
+    def run(config: AppConfig) -> dict[str, object]:
+        spec = _resolve_model(model_id) if model_id else _resolve_active_model(config)
+        return run_stability_evaluation(config, spec, force=force)
+
+    _execute(
+        "model-stability",
+        {"force": force, "model": model_id},
+        run,
+        result_summary=lambda value: (
+            f"滚动稳定性评估完成：窗口={value['windowCount']}；"
+            f"联合通过={value['jointPassedWindows']}；结论={value['decision']}"
+        ),
     )
 
 def settle_command(trade_type: str) -> None:
@@ -556,7 +593,7 @@ def _summarize_collection(result: dict[str, object]) -> str:
         "ensure_stock_info": "股票基础信息",
         "daily": "日线数据",
         "minute5": "5 分钟数据",
-        "minute1": "1 分钟数据",
+        "minute1": "统一 1 分钟数据",
     }
     details = []
     for name, value in dict(result["collection"]).items():
@@ -603,14 +640,14 @@ def _summarize_training(result: dict[str, object]) -> str:
 def _summarize_rank(result: dict[str, object]) -> str:
     prediction = dict(result["prediction"])
     candidates = ", ".join(
-        f"{item.get('rank')}:{item.get('instrument')}"
-        for item in prediction.get("topCandidates", [])
+        f"{item.get('stableRank')}:{item.get('instrument')}"
+        for item in prediction.get("leadingRanks", [])
     ) or "无"
     return (
         f"横截面排名完成：模型 {result['modelId']}，日期 "
         f"{prediction.get('predictionDate', '-')}，评分 "
         f"{prediction.get('universeRows', 0)} 只，排名 "
-        f"{prediction.get('rankingRows', 0)} 只，前列候选 {candidates}。"
+        f"{prediction.get('rankingRows', 0)} 只，前列排名 {candidates}。"
     )
 
 
@@ -703,7 +740,9 @@ def _format_bytes(value: object) -> str:
     return "-"
 
 
-SyncScope = Literal["market", "prepared", "model", "backtest", "state"]
+SyncScope = Literal[
+    "market", "research", "prepared", "model", "backtest", "state"
+]
 HELP_CONTEXT = {"help_option_names": ["-h", "--help"]}
 
 
@@ -726,10 +765,12 @@ def data_collect(
         None, "--codes", help="股票代码，逗号分隔，默认全市场。"
     ),
     level: int = typer.Option(
-        1, "--level", help="数据层级：1=日线，2=五分钟线，3=分钟线。"
+        1,
+        "--level",
+        help="数据层级：1=日线，2=五分钟线，3=统一一分钟线。",
     ),
 ) -> None:
-    """按数据层级幂等采集股票基础信息、日线和分钟原始行情。"""
+    """按数据层级幂等采集股票基础信息、日线和统一分钟原始行情。"""
     collect_command(date_value, codes_value, level)
 
 
@@ -739,7 +780,9 @@ def data_generate(
         None, "--date", help="生成日期或日期范围，默认训练历史范围。"
     ),
     level: int | None = typer.Option(
-        None, "--level", help="数据层级：1=日线，2=五分钟线，3=分钟线；默认全部。"
+        None,
+        "--level",
+        help="数据层级：1=日线，2=五分钟线，3=统一一分钟线；默认全部。",
     ),
 ) -> None:
     """从原始数据生成派生数据。"""
@@ -780,11 +823,15 @@ def model_backtests(
     backtest_id: str | None = typer.Option(
         None, "--backtest-id", help="指定回测实验 ID；省略时按合同自动生成。"
     ),
-    exit_position: int | None = typer.Option(None, "--exit-position"),
-    exit_fallback_position: int = typer.Option(20, "--exit-fallback-position"),
+    retain_rank_limit: int | None = typer.Option(None, "--retain-rank-limit"),
+    fallback_retain_rank_limit: int = typer.Option(
+        20, "--fallback-retain-rank-limit"
+    ),
     rank_grace_days: int = typer.Option(1, "--rank-grace-days"),
     max_holding_days: int | None = typer.Option(None, "--max-holding-days"),
     capital: int | None = typer.Option(None, "--capital"),
+    slippage_bps: float = typer.Option(10.0, "--slippage-bps"),
+    order_fee: float | None = typer.Option(None, "--order-fee"),
     config_path: str | None = typer.Option(None, "--config"),
 ) -> None:
     """只执行已训练模型的回测，不准备数据或训练模型。"""
@@ -792,11 +839,13 @@ def model_backtests(
         force,
         model_id,
         backtest_id,
-        exit_position,
-        exit_fallback_position,
+        retain_rank_limit,
+        fallback_retain_rank_limit,
         rank_grace_days,
         max_holding_days,
         capital,
+        slippage_bps,
+        order_fee,
         config_path,
     )
 
@@ -820,6 +869,17 @@ def model_evaluate(
 ) -> None:
     """评估已实现交易收益并判断是否需要重训。"""
     review_command(business_date)
+
+
+@app.command("model-stability")
+def model_stability(
+    force: bool = typer.Option(False, "--force", help="强制重新生成全部滚动窗口。"),
+    model_id: str | None = typer.Option(
+        None, "--model", help="指定模型，默认当前激活模型。"
+    ),
+) -> None:
+    """执行 24/6/6 月、每 3 个月滚动的模型稳定性评估。"""
+    stability_command(force, model_id)
 
 
 @app.command("trade-buy")
@@ -894,4 +954,4 @@ def main() -> None:
     app()
 
 
-# AI_GENERATE_END------------- ---------
+# AI_GENERATE_END------------------- ---------

@@ -1,4 +1,4 @@
-# AI_GENERATE_START -------
+# AI_GENERATE_START- ----------
 from __future__ import annotations
 
 import logging
@@ -14,7 +14,12 @@ from stock_trading.market.models import (
     FACTOR_CONTRACT_BAOSTOCK,
     STOCK_CONTRACT_BAOSTOCK,
 )
-from stock_trading.market.transform import EXPECTED_MINUTE1_BARS, MINUTE5_FEATURE_FIELDS, summarize_trading_windows
+from stock_trading.market.transform import (
+    MINUTE1_MORNING_FEATURE_CONTRACT,
+    MINUTE5_FEATURE_FIELDS,
+    minute1_times_complete,
+    summarize_trading_windows,
+)
 import pyarrow.parquet as pq
 
 MINUTE_HISTORY_MIN_COMPLETE_RATIO = 0.99
@@ -409,7 +414,7 @@ def factors_valid(
 def minute1_summaries_valid(
         store, code: str, start_date: date, end_date: date
     ) -> bool:
-        """检查 1 分钟摘要是否覆盖原始数据中的完整交易日。"""
+        """检查上午 1 分钟摘要是否覆盖原始数据中的完整交易日。"""
         try:
             raw = store.read_minute1_history(code, start_date, end_date)
             summary = store.read_minute1_summaries(code)
@@ -421,8 +426,9 @@ def minute1_summaries_valid(
         summary_dates = set(summary["trade_date"].dt.date)
         complete = summary[
             summary["minute1_complete"].fillna(False).astype(bool)
-            & summary["buy_complete"].fillna(False).astype(bool)
-            & summary["sell_complete"].fillna(False).astype(bool)
+            & summary["feature_contract"].eq(
+                MINUTE1_MORNING_FEATURE_CONTRACT
+            )
         ]
         return expected_dates.issubset(summary_dates) and expected_dates.issubset(
             set(complete["trade_date"].dt.date)
@@ -444,6 +450,7 @@ def minute_summaries_valid(
             "full_complete",
             "sell_complete",
             "buy_complete",
+            "pm_sell_complete",
             "full_open",
             "full_high",
             "full_low",
@@ -453,6 +460,7 @@ def minute_summaries_valid(
             "full_vwap",
             "sell_vwap",
             "buy_vwap",
+            "pm_sell_vwap",
             *MINUTE5_FEATURE_FIELDS,
         }
         if not required.issubset(summaries.columns) or summaries.empty:
@@ -672,23 +680,26 @@ def minute5_codes_on(store, codes: list[str], trade_date: date) -> list[str]:
         return result
 
 def minute1_codes_on(store, codes: list[str], trade_date: date) -> list[str]:
-        """返回指定交易日存在有效成交事实的 1 分钟行情股票。"""
+        """返回指定交易日存在完整上午分钟事实的股票。"""
         return minute1_codes_between(store, codes, trade_date, trade_date)
 
 def minute1_codes_between(
         store, codes: list[str], start_date: date, end_date: date
     ) -> list[str]:
-        """返回指定日期范围内存在有效成交事实的 1 分钟行情股票。"""
+        """返回指定日期范围内存在完整上午分钟事实的股票。"""
         result: list[str] = []
         for code in codes:
             try:
                 summaries = store.read_minute1_summaries(code)
                 dates = summaries["trade_date"].dt.date
                 rows = summaries[(dates >= start_date) & (dates <= end_date)]
-                if (
-                    not rows.empty
-                    and rows["minute1_complete"].fillna(False).astype(bool).any()
-                ):
+                valid_rows = (
+                    rows["minute1_complete"].fillna(False).astype(bool)
+                    & rows["feature_contract"].eq(
+                        MINUTE1_MORNING_FEATURE_CONTRACT
+                    )
+                )
+                if not rows.empty and valid_rows.any():
                     result.append(code)
             except (OSError, ValueError, KeyError, AttributeError):
                 continue
@@ -697,7 +708,7 @@ def minute1_codes_between(
 def minute1_complete_dates(
         store, code: str, start_date: date, end_date: date
     ) -> set[date]:
-        """返回具备完整241根标准分钟线的交易日。"""
+        """返回具备 09:30-11:30 共 121 个标准分钟点的交易日。"""
         summaries = store.read_minute1_summaries(code)
         if summaries.empty:
             return set()
@@ -707,15 +718,22 @@ def minute1_complete_dates(
             return set()
         return set(
             selected.loc[
-                selected["minute1_complete"].fillna(False).astype(bool),
+                selected["minute1_complete"].fillna(False).astype(bool)
+                & selected["feature_contract"].eq(
+                    MINUTE1_MORNING_FEATURE_CONTRACT
+                ),
                 "trade_date",
             ].dt.date
         )
 
 def minute1_raw_complete_dates(
-        store, code: str, start_date: date, end_date: date
+        store,
+        code: str,
+        start_date: date,
+        end_date: date,
+        full_day: bool = False,
     ) -> set[date]:
-        """仅依据原始1分钟数据判断完整交易日，不依赖派生摘要。"""
+        """仅依据原始数据判断上午或全日时间点完整。"""
         result: set[date] = set()
         for path in store._minute1_history_paths(code, start_date, end_date):
             raw = pq.ParquetFile(path).read(
@@ -724,7 +742,9 @@ def minute1_raw_complete_dates(
             raw["trade_date"] = pd.to_datetime(
                 raw["trade_date"], errors="raise"
             )
-            raw["bar_end"] = pd.to_datetime(raw["bar_end"], utc=True)
+            raw["bar_end"] = pd.to_datetime(
+                raw["bar_end"], utc=True
+            ).dt.tz_convert("Asia/Shanghai")
             dates = raw["trade_date"].dt.date
             raw = raw[dates.between(start_date, end_date)]
             for trade_date, rows in raw.groupby(raw["trade_date"].dt.date):
@@ -734,12 +754,21 @@ def minute1_raw_complete_dates(
                 volume = pd.to_numeric(
                     unique_bars["volume"], errors="coerce"
                 ).fillna(0)
-                if (
-                    len(unique_bars) == EXPECTED_MINUTE1_BARS
-                    and volume.sum() > 0
+                if volume.sum() > 0 and minute1_time_points_complete(
+                    unique_bars["bar_end"], full_day
                 ):
                     result.add(trade_date)
         return result
+
+
+def minute1_time_points_complete(
+    values: pd.Series, full_day: bool = False
+) -> bool:
+    """供采集和质量检查共用同一个精确分钟集合合同。"""
+    try:
+        return minute1_times_complete(values, full_day)
+    except (ValueError, TypeError, AttributeError):
+        return False
 
 def valid_minute1_raw_codes(
         store,
@@ -793,14 +822,15 @@ def valid_model_codes(
                         & frame["buy_complete"].fillna(False).astype(bool)
                         & frame["sell_complete"].fillna(False).astype(bool)
                     ]
-                elif frequency == "minute1":
-                    frame = store.read_minute1_summaries(code)
+                elif frequency in {"minute1", "minute1_morning"}:
+                    frame = store.read_minute1_morning_summaries(code)
                     dates = pd.to_datetime(frame["trade_date"], errors="raise").dt.date
                     frame = frame[dates.between(start_date, end_date)]
                     usable = frame[
                         frame["minute1_complete"].fillna(False).astype(bool)
-                        & frame["buy_complete"].fillna(False).astype(bool)
-                        & frame["sell_complete"].fillna(False).astype(bool)
+                        & frame["feature_contract"].eq(
+                            MINUTE1_MORNING_FEATURE_CONTRACT
+                        )
                     ]
                 else:
                     raise ValueError(f"不支持的模型数据频率：{frequency}")
@@ -881,4 +911,4 @@ def _eligible_daily_rows(frame: pd.DataFrame) -> pd.DataFrame:
             & (frame["volume"].astype(float) > 0)
         ]
 
-# AI_GENERATE_END -------
+# AI_GENERATE_END- ----------

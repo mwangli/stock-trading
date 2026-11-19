@@ -1,4 +1,4 @@
-# AI_GENERATE_START-3------- -----------------------------
+# AI_GENERATE_START--3---------- -----------------------------
 from __future__ import annotations
 
 import logging
@@ -17,6 +17,7 @@ from stock_trading.config import AppConfig
 from stock_trading.market.domain import recent_limit_down_count
 from stock_trading.market.storage import ParquetMarketStore
 from stock_trading.market.domain import normalize_instrument, to_broker_code, to_market_code
+from stock_trading.research.config import StrategySpec
 from stock_trading.state.store import StateStore
 from stock_trading.trading.strategy import permission_scope, affordable_quantity
 from stock_trading.market.domain import count_holding_trade_days
@@ -52,12 +53,14 @@ class LiveTradingOrchestrator:
         broker: BrokerReader,
         model_id: str,
         qlib_dir: Path,
+        strategy: StrategySpec,
     ) -> None:
         self._config = config
         self._state_store = state_store
         self._broker = broker
         self._model_id = model_id
         self._qlib_dir = qlib_dir
+        self._strategy = strategy
         self._market_store = ParquetMarketStore(config.market_dir)
 
     def select_targets(
@@ -116,14 +119,17 @@ class LiveTradingOrchestrator:
                 not max_holding_reached
                 and rank is not None
                 and (
-                    rank <= self._config.exit_position
-                    or (rank <= 20 and (holding_days or 0) <= 1)
+                    rank <= self._config.retain_rank_limit
+                    or (
+                        rank <= self._config.fallback_retain_rank_limit
+                        and (holding_days or 0) <= self._config.rank_grace_days
+                    )
                 )
             ):
                 ignored.append(
                     {
                         "instrument": instrument,
-                        "rank": rank,
+                        "executableRank": rank,
                         "reason": "RANK_RETAINED",
                     }
                 )
@@ -132,7 +138,7 @@ class LiveTradingOrchestrator:
                 {
                     "instrument": instrument,
                     "side": "SELL",
-                    "candidateRank": rank,
+                    "executableRank": rank,
                     "holdingDays": holding_days,
                     "exitReason": (
                         "MAX_HOLDING_DAYS"
@@ -143,15 +149,23 @@ class LiveTradingOrchestrator:
                     "predictionDate": str(candidates[0]["prediction_date"]),
                 }
             )
+        sell_period = (
+            "下午" if self._strategy.sell_window[0] >= "12:00" else "上午"
+        )
         LOGGER.info(
-            "上午 T+1 卖出目标选择完成：目标数=%d；忽略数=%d",
+            "%s T+1 卖出目标选择完成：目标数=%d；忽略数=%d",
+            sell_period,
             len(targets),
             len(ignored),
         )
         return {
             "businessDate": business_date.isoformat(),
             "predictionDate": candidates[0]["prediction_date"],
-            "mode": "MORNING_SELL",
+            "mode": (
+                "AFTERNOON_SELL"
+                if self._strategy.sell_window[0] >= "12:00"
+                else "MORNING_SELL"
+            ),
             "targets": targets,
             "ignored": ignored,
         }
@@ -179,16 +193,19 @@ class LiveTradingOrchestrator:
             ):
                 continue
             quote = self._broker.get_five_level_quote(to_broker_code(instrument))
-            price = quote.asks[0] if quote.asks else quote.price
-            if price is None or not (
+            ask_price = quote.asks[0] if quote.asks and quote.asks[0] > 0 else None
+            reference_price = (
+                quote.price if quote.price and quote.price > 0 else ask_price
+            )
+            if ask_price is None or reference_price is None or not (
                 Decimal(str(self._config.trading_min_price))
-                <= price
+                <= reference_price
                 <= Decimal(str(self._config.trading_max_price))
             ):
                 continue
             if affordable_quantity(
                 available_cash,
-                price,
+                ask_price,
                 Decimal(str(self._config.trading_order_fee)),
             ) <= 0:
                 continue
@@ -275,15 +292,19 @@ class LiveTradingOrchestrator:
         }
         account = self._broker.get_account()
         prediction_date = date.fromisoformat(str(candidates[0]["prediction_date"]))
+        executable_rank = 0
         for candidate in candidates:
             instrument = normalize_instrument(candidate["instrument"])
-            rank = int(candidate["rank"])
+            model_rank = int(candidate["model_rank"])
+            stable_rank = int(candidate["stable_rank"])
             score = float(candidate["score"])
             if instrument in sold_instruments:
                 rejected.append(
                     {
                         "instrument": instrument,
-                        "rank": rank,
+                        "modelRank": model_rank,
+                        "stableRank": stable_rank,
+                        "executableRank": None,
                         "score": score,
                         "reason": "SOLD_SAME_DAY",
                     }
@@ -295,9 +316,11 @@ class LiveTradingOrchestrator:
                 rejected.append(
                     {
                         "instrument": instrument,
-                        "rank": rank,
+                        "modelRank": model_rank,
+                        "stableRank": stable_rank,
+                        "executableRank": None,
                         "score": score,
-                        "reason": "NO_TRADING_PERMISSION",
+                        "reason": "PREFIX_NOT_ALLOWED",
                     }
                 )
                 continue
@@ -311,9 +334,11 @@ class LiveTradingOrchestrator:
                 rejected.append(
                     {
                         "instrument": instrument,
-                        "rank": rank,
+                        "modelRank": model_rank,
+                        "stableRank": stable_rank,
+                        "executableRank": None,
                         "score": score,
-                        "reason": "BROKER_PERMISSION_DENIED",
+                        "reason": "PERMISSION_DENIED",
                     }
                 )
                 continue
@@ -328,21 +353,64 @@ class LiveTradingOrchestrator:
                 rejected.append(
                     {
                         "instrument": instrument,
-                        "rank": rank,
+                        "modelRank": model_rank,
+                        "stableRank": stable_rank,
+                        "executableRank": None,
                         "score": score,
                         "reason": "RECENT_LIMIT_DOWNS",
                     }
                 )
                 continue
             quote = self._broker.get_five_level_quote(to_broker_code(instrument))
-            reference_price = quote.price or quote.asks[0]
+            ask_price = quote.asks[0] if quote.asks and quote.asks[0] > 0 else None
+            reference_price = quote.price if quote.price and quote.price > 0 else ask_price
+            if ask_price is None and any(price > 0 for price in quote.bids):
+                rejected.append(
+                    {
+                        "instrument": instrument,
+                        "modelRank": model_rank,
+                        "stableRank": stable_rank,
+                        "executableRank": None,
+                        "score": score,
+                        "reason": "LIMIT_UP_LOCKED",
+                    }
+                )
+                continue
+            if reference_price is None and not any(
+                price > 0 for price in (*quote.bids, *quote.asks)
+            ):
+                rejected.append(
+                    {
+                        "instrument": instrument,
+                        "modelRank": model_rank,
+                        "stableRank": stable_rank,
+                        "executableRank": None,
+                        "score": score,
+                        "reason": "SUSPENDED",
+                    }
+                )
+                continue
+            if reference_price is None or ask_price is None:
+                rejected.append(
+                    {
+                        "instrument": instrument,
+                        "modelRank": model_rank,
+                        "stableRank": stable_rank,
+                        "executableRank": None,
+                        "score": score,
+                        "reason": "QUOTE_MISSING",
+                    }
+                )
+                continue
             if not Decimal(str(self._config.trading_min_price)) <= reference_price <= Decimal(
                 str(self._config.trading_max_price)
             ):
                 rejected.append(
                     {
                         "instrument": instrument,
-                        "rank": rank,
+                        "modelRank": model_rank,
+                        "stableRank": stable_rank,
+                        "executableRank": None,
                         "score": score,
                         "reason": "PRICE_OUT_OF_RANGE",
                     }
@@ -350,24 +418,32 @@ class LiveTradingOrchestrator:
                 continue
             quantity = affordable_quantity(
                 account.available_cash,
-                quote.asks[0],
+                ask_price,
                 Decimal(str(self._config.trading_order_fee)),
             )
             if quantity <= 0:
                 rejected.append(
                     {
                         "instrument": instrument,
-                        "rank": rank,
+                        "modelRank": model_rank,
+                        "stableRank": stable_rank,
+                        "executableRank": None,
                         "score": score,
-                        "reason": "INSUFFICIENT_CASH",
+                        "reason": (
+                            "INSUFFICIENT_CASH"
+                            if account.available_cash
+                            <= Decimal(str(self._config.trading_order_fee))
+                            else "INSUFFICIENT_LOT"
+                        ),
                     }
                 )
                 continue
-            target = self._target(instrument, candidate)
+            executable_rank += 1
+            target = self._target(instrument, candidate, executable_rank)
             LOGGER.info(
                 "下午买入目标选择完成：股票=%s；全市场排名=%d；评分=%s；可买数量=%d",
                 instrument,
-                rank,
+                model_rank,
                 score,
                 quantity,
             )
@@ -394,7 +470,7 @@ class LiveTradingOrchestrator:
             business_date.isoformat(), self._model_id
         )
         if not candidates:
-            raise ValueError("目标交易日没有匹配前一交易日特征和当前时间合同的横截面预测")
+            raise ValueError("目标交易日没有匹配当前时间合同的横截面预测")
         return candidates
 
     def _existing_buy_target(
@@ -413,12 +489,16 @@ class LiveTradingOrchestrator:
 
     @staticmethod
     def _target(
-        instrument: str, candidate: dict[str, object] | None
+        instrument: str,
+        candidate: dict[str, object] | None,
+        executable_rank: int | None = None,
     ) -> dict[str, object]:
         return {
             "instrument": instrument,
             "side": "BUY",
-            "candidateRank": int(candidate["rank"]) if candidate else None,
+            "modelRank": int(candidate["model_rank"]) if candidate else None,
+            "stableRank": int(candidate["stable_rank"]) if candidate else None,
+            "executableRank": executable_rank,
             "modelScore": float(candidate["score"]) if candidate else None,
             "modelVersionId": int(candidate["model_version_id"]) if candidate else None,
             "predictionDate": str(candidate["prediction_date"]) if candidate else None,
@@ -440,4 +520,4 @@ class LiveTradingOrchestrator:
             "targets": [target] if target else [],
             "rejected": rejected,
         }
-# AI_GENERATE_END-3------- -----------------------------
+# AI_GENERATE_END--3---------- -----------------------------

@@ -1,4 +1,4 @@
-# AI_GENERATE_START----- ----------------------------------
+# AI_GENERATE_START------ ----------------------------------
 from __future__ import annotations
 
 import base64
@@ -284,7 +284,7 @@ class ZXBrokerClient:
     def get_minute_series(
         self, stock_code: str, trade_date: date | None = None
     ) -> BrokerMinuteSeries:
-        """读取单只证券单日分时价点；历史日期由 BeginDate 精确指定。"""
+        """用 action=20109 统一读取当日或 BeginDate 指定历史日的分时价点。"""
         LOGGER.info(
             "正在读取券商分钟行情：股票=%s；日期=%s",
             stock_code,
@@ -730,4 +730,4 @@ def _parse_five_level_prices(
     if any(price is None or price <= 0 for price in bids + asks):
         raise BrokerProtocolError("券商未返回完整五档行情")
     return bids, asks
-# AI_GENERATE_END----- ----------------------------------
+# AI_GENERATE_END------ ----------------------------------

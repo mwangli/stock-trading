@@ -1,4 +1,4 @@
-# AI_GENERATE_START----- ----------
+# AI_GENERATE_START------ ----------
 from __future__ import annotations
 
 import json
@@ -344,8 +344,12 @@ class ModelReviewService:
         total_gross_return: float | None = None
         total_net_return: float | None = None
         max_drawdown: float | None = None
+        closed_trades = sum(int(row.get("trade_count") or 0) for row in rows)
         decision = "WARMUP"
-        reason = f"有效已实现收益月份 {observations}/{window_observations}"
+        reason = (
+            f"有效已实现收益月份 {observations}/{window_observations}；"
+            f"闭合交易 {closed_trades}/{self._config.model_min_closed_trades}"
+        )
         if rows:
             gross_returns = [float(row["gross_return"]) for row in rows]
             net_returns = [float(row["net_return"]) for row in rows]
@@ -353,8 +357,31 @@ class ModelReviewService:
             total_gross_return = _compound_return(gross_returns)
             total_net_return = _compound_return(net_returns)
             max_drawdown = _max_drawdown(gross_returns)
-        if observations >= window_observations:
-            if (
+        enough_samples = (
+            observations >= window_observations
+            and closed_trades >= self._config.model_min_closed_trades
+        )
+        if enough_samples:
+            recent_three_negative = all(value < 0 for value in gross_returns[-3:])
+            max_loss_streak = _max_loss_streak(gross_returns)
+            if max_drawdown is not None and max_drawdown > self._config.model_max_drawdown:
+                decision = "RETRAIN"
+                reason = "已实现毛收益回撤超过 30% 硬暂停线"
+            elif recent_three_negative or max_loss_streak >= 4:
+                decision = "RETRAIN"
+                reason = "最近三个月全部亏损或连续四个月亏损"
+            elif (
+                total_gross_return is not None
+                and total_gross_return > self._config.model_min_total_gross_return
+                and positive_period_ratio is not None
+                and positive_period_ratio
+                >= self._config.model_min_positive_month_ratio
+                and max_drawdown is not None
+                and max_drawdown <= 0.20
+            ):
+                decision = "KEEP"
+                reason = "样本、月度毛收益、盈利月份比例和 20% 风险线均达标"
+            elif (
                 total_gross_return is not None
                 and total_gross_return > self._config.model_min_total_gross_return
                 and positive_period_ratio is not None
@@ -363,11 +390,11 @@ class ModelReviewService:
                 and max_drawdown is not None
                 and max_drawdown <= self._config.model_max_drawdown
             ):
-                decision = "KEEP"
-                reason = "月度已实现毛收益、盈利月份比例和毛回撤达标"
+                decision = "REVIEW"
+                reason = "模型仍盈利但回撤处于 20% 至 30% 风险观察区"
             else:
                 decision = "RETRAIN"
-                reason = "月度毛收益、盈利月份比例或毛回撤未达标"
+                reason = "样本已充足，但毛收益、盈利月份比例或稳定性未达标"
         saved = self._state_store.save_model_evaluation(
             model_id=model_id,
             model_version_id=model_version_id,
@@ -406,6 +433,15 @@ def _max_drawdown(returns: list[float]) -> float:
         peak = max(peak, equity)
         drawdown = max(drawdown, 1.0 - equity / peak)
     return drawdown
+
+
+def _max_loss_streak(returns: list[float]) -> int:
+    streak = 0
+    maximum = 0
+    for value in returns:
+        streak = streak + 1 if value < 0 else 0
+        maximum = max(maximum, streak)
+    return maximum
 
 
 class BrokerPermissionSyncService:
@@ -676,4 +712,4 @@ def _is_permission_allowed_evidence(message: str) -> bool:
         )
     )
 
-# AI_GENERATE_END----- ----------
+# AI_GENERATE_END------ ----------

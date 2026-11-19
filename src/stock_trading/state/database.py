@@ -1,4 +1,4 @@
-# AI_GENERATE_START --------
+# AI_GENERATE_START ----------
 from __future__ import annotations
 
 import sqlite3
@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Iterator
 
 
-SCHEMA_VERSION = 11
+SCHEMA_VERSION = 12
 _MODEL_ID_MIGRATION = """
 ALTER TABLE model_version ADD COLUMN model_id TEXT NOT NULL DEFAULT 'legacy';
 ALTER TABLE model_evaluation ADD COLUMN model_id TEXT NOT NULL DEFAULT 'legacy';
@@ -62,6 +62,14 @@ ALTER TABLE broker_stock_permission ADD COLUMN response_json TEXT;
 ALTER TABLE broker_stock_permission ADD COLUMN response_msg TEXT;
 """
 SCHEMA_MIGRATIONS[10] = ""
+SCHEMA_MIGRATIONS[11] = """
+ALTER TABLE prediction_rank ADD COLUMN model_rank INTEGER;
+ALTER TABLE prediction_rank ADD COLUMN stable_rank INTEGER;
+ALTER TABLE prediction_rank ADD COLUMN ranking_contract_version TEXT;
+UPDATE prediction_rank
+SET model_rank = rank, stable_rank = rank
+WHERE model_rank IS NULL OR stable_rank IS NULL;
+"""
 
 SCHEMA = """
 -- 任务运行记录：保存可恢复、可幂等任务的执行状态。
@@ -101,7 +109,10 @@ CREATE TABLE IF NOT EXISTS prediction_rank (
     generated_at TEXT, -- 实际信号生成时间，UTC ISO-8601。
     contract_version TEXT, -- 交易时间合同版本，旧排名为空。
     instrument TEXT NOT NULL, -- Qlib 标准证券代码，例如 SH600000。
-    rank INTEGER NOT NULL, -- 同一模型同一预测日内的候选排名，1 为最高。
+    rank INTEGER NOT NULL, -- 兼容字段，保存 stable_rank 对应的执行前排序。
+    model_rank INTEGER, -- 模型原始完整横截面排名。
+    stable_rank INTEGER, -- 仅使用历史排名平滑后的执行前排名。
+    ranking_contract_version TEXT, -- 完整横截面排名合同版本。
     score REAL NOT NULL, -- 模型输出的排序分数。
     label REAL, -- 标签成熟后回填的真实收益标签，未成熟时为空。
     created_at TEXT NOT NULL, -- 预测写入时间，UTC ISO-8601 字符串。
@@ -420,4 +431,4 @@ class SQLiteStateDatabase:
         finally:
             connection.close()
 
-# AI_GENERATE_END --------
+# AI_GENERATE_END ----------

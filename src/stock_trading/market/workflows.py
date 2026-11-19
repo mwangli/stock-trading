@@ -1,4 +1,4 @@
-# AI_GENERATE_START ---
+# AI_GENERATE_START- ----
 from __future__ import annotations
 
 from contextlib import contextmanager
@@ -327,15 +327,19 @@ def _collect_minute(
 ) -> dict[str, object]:
     provider = market_provider(config, "zxbroker")
     result = provider.sync_minute(store, codes, start_date, end_date)
+    completed = int(result.get("completedTargetCodeDates", 0)) + int(
+        result.get("skippedCodeDates", 0)
+    )
     minute_quality = require_data_quality(
         "collect-minute",
-        len(codes),
-        len(quality.valid_minute1_raw_codes(store, codes, start_date, end_date)),
+        int(result.get("targetCodeDates", 0)),
+        completed,
         config.data_quality_min_ratio,
     )
     return {
         "skipped": bool(result.get("targetCodeDates", 0))
-        and int(result.get("targetCodeDates", 0)) == int(result.get("skippedCodeDates", 0)),
+        and int(result.get("targetCodeDates", 0))
+        == int(result.get("skippedCodeDates", 0)),
         "provider": provider.name,
         "researchCodes": len(codes),
         "result": result,
@@ -385,7 +389,7 @@ def derive_workflow(
 ) -> dict[str, object]:
     """将 raw 原始事实转换为可供 prepare 独立消费的 derived 数据。
 
-    level=1 只派生日线，level=2 追加 5 分钟摘要，level=3 追加 1 分钟摘要；
+    level=1 只派生日线，level=2 追加 5 分钟摘要，level=3 追加上午与全日 1 分钟摘要；
     缺省保持全量，各级别可独立执行且只写本级别产物。
     """
     if level not in (None, 1, 2, 3):
@@ -450,4 +454,4 @@ def derive_workflow(
 def _minute5_date_batches(dates: list[date]) -> list[list[date]]:
     """BaoStock 单连接按完整日期范围查询，避免按年度重复请求和写盘。"""
     return [dates] if dates else []
-# AI_GENERATE_END ---
+# AI_GENERATE_END- ----

@@ -1,9 +1,9 @@
-# AI_GENERATE_START-- ----------------------------------
+# AI_GENERATE_START--- ----------------------------------
 from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, time as datetime_time
 from decimal import Decimal
 from time import monotonic, sleep
 from typing import Protocol
@@ -16,15 +16,9 @@ from stock_trading.broker.models import (
     BrokerPosition,
     FiveLevelQuote,
 )
-from stock_trading.config import (
-    AppConfig,
-    BUY_END,
-    BUY_START,
-    SELL_END,
-    SELL_START,
-    execution_window_seconds,
-)
+from stock_trading.config import AppConfig
 from stock_trading.market.domain import trade_dates
+from stock_trading.research.config import StrategySpec
 from stock_trading.state.store import ORDER_ACTIVE_STATUSES, StateStore
 from stock_trading.trading.strategy import permission_scope, affordable_quantity, select_execution_price
 
@@ -69,10 +63,12 @@ class OrderExecutionOrchestrator:
         config: AppConfig,
         state_store: StateStore,
         broker: BrokerExecutionClient,
+        strategy: StrategySpec,
     ) -> None:
         self._config = config
         self._state_store = state_store
         self._broker = broker
+        self._strategy = strategy
 
     def execute_target(
         self, business_date: date, target: dict[str, object]
@@ -80,7 +76,15 @@ class OrderExecutionOrchestrator:
         """在固定执行窗口内按时间紧迫度策略处理一个买入或卖出目标。"""
         instrument = str(target["instrument"])
         side = str(target["side"])
-        mode = "AFTERNOON_BUY" if side == "BUY" else "MORNING_SELL"
+        start_time, _ = self._execution_window(side)
+        mode = (
+            "AFTERNOON_BUY"
+            if side == "BUY"
+            else "AFTERNOON_SELL"
+            if start_time >= datetime_time(12, 0)
+            else "MORNING_SELL"
+        )
+        window_seconds = self._execution_window_seconds(side)
         prefix = f"LIVE:{mode}:{business_date.isoformat()}:{instrument}"
         started_at = monotonic()
         attempts: list[dict[str, object]] = []
@@ -90,7 +94,7 @@ class OrderExecutionOrchestrator:
             "交易流程开始：业务日期=%s；股票=%s；方向=%s；模式=%s；最大尝试=%d；执行窗口=%d秒",
             business_date, instrument, side, mode,
             self._config.trading_max_attempts,
-            execution_window_seconds(side),
+            window_seconds,
         )
         self._reconcile_orders(reason="EXECUTION_START")
         existing = self._matching_intents(prefix)
@@ -99,7 +103,7 @@ class OrderExecutionOrchestrator:
         deadline = started_at + max(
             0.0,
             min(
-                execution_window_seconds(side) - elapsed_before_resume,
+                window_seconds - elapsed_before_resume,
                 remaining_window,
             ),
         )
@@ -303,7 +307,7 @@ class OrderExecutionOrchestrator:
             quote=quote,
             side=side,
             elapsed_seconds=elapsed_seconds,
-            window_seconds=execution_window_seconds(side),
+            window_seconds=self._execution_window_seconds(side),
             passive_fraction=self._config.trading_passive_fraction,
             normal_fraction=self._config.trading_normal_fraction,
         )
@@ -513,9 +517,7 @@ class OrderExecutionOrchestrator:
 
     def _remaining_window_seconds(self, business_date: date, side: str) -> float:
         now = datetime.now(SHANGHAI_ZONE)
-        start_time, end_time = (
-            (SELL_START, SELL_END) if side == "SELL" else (BUY_START, BUY_END)
-        )
+        start_time, end_time = self._execution_window(side)
         if (
             side not in {"BUY", "SELL"}
             or now.date() != business_date
@@ -525,6 +527,28 @@ class OrderExecutionOrchestrator:
             return 0.0
         window_end = datetime.combine(business_date, end_time, tzinfo=now.tzinfo)
         return max(0.0, (window_end - now).total_seconds())
+
+    def _execution_window(
+        self, side: str
+    ) -> tuple[datetime_time, datetime_time]:
+        if side not in {"BUY", "SELL"}:
+            raise ValueError(f"不支持的交易方向：{side}")
+        values = (
+            self._strategy.buy_window
+            if side == "BUY"
+            else self._strategy.sell_window
+        )
+        return (
+            datetime_time.fromisoformat(values[0]),
+            datetime_time.fromisoformat(values[1]),
+        )
+
+    def _execution_window_seconds(self, side: str) -> int:
+        start_time, end_time = self._execution_window(side)
+        return (
+            (end_time.hour * 60 + end_time.minute)
+            - (start_time.hour * 60 + start_time.minute)
+        ) * 60
 
     @staticmethod
     def _next_attempt_number(intents: list[dict[str, object]]) -> int:
@@ -617,4 +641,4 @@ def _is_permission_denial(message: str) -> bool:
         keyword in normalized
         for keyword in ("无权限", "没有权限", "未开通", "禁止交易", "不允许交易")
     )
-# AI_GENERATE_END-- ----------------------------------
+# AI_GENERATE_END--- ----------------------------------

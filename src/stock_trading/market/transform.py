@@ -1,4 +1,4 @@
-# AI_GENERATE_START
+# AI_GENERATE_START- -
 from __future__ import annotations
 
 from collections.abc import Mapping
@@ -26,6 +26,7 @@ FULL_AFTERNOON_END = time(15, 0)
 EXPECTED_FULL_BARS = 48
 EXPECTED_SELL_BARS = 24
 EXPECTED_BUY_BARS = 12
+EXPECTED_PM_SELL_BARS = 12
 MIN_FULL_BARS = 44
 MIN_SELL_BARS = 22
 MIN_BUY_BARS = 11
@@ -40,32 +41,68 @@ MINUTE5_FEATURE_FIELDS = (
     "trend_efficiency",
 )
 
-EXPECTED_MINUTE1_BARS = 241
+EXPECTED_MINUTE1_MORNING_BARS = 121
+EXPECTED_MINUTE1_AFTERNOON_BARS = 120
+EXPECTED_MINUTE1_FULL_DAY_BARS = 241
+# 兼容现有调用方；L3 的默认完整性始终指上午窗口。
+EXPECTED_MINUTE1_BARS = EXPECTED_MINUTE1_MORNING_BARS
+MINUTE1_MORNING_FEATURE_CONTRACT = "citics-minute1-morning-features-v2"
+MINUTE1_FULL_FEATURE_CONTRACT = "citics-minute1-full-features-v1"
 MINUTE1_FEATURE_FIELDS = (
-    "intraday_return",
-    "intraday_range",
+    "morning_gap_return",
+    "morning_return_1m",
+    "morning_range",
+    "morning_average_return",
     "close_vwap",
     "realized_volatility",
     "downside_volatility",
     "max_drawdown",
-    "morning_return_1m",
-    "afternoon_return",
+    "first30_return",
     "last30_return",
-    "morning_volume_ratio",
-    "afternoon_volume_ratio",
     "last30_volume_ratio",
     "volume_concentration",
-    "amount_concentration",
     "zero_volume_ratio",
-    "median_minute_amount",
     "volume_weighted_abs_return",
     "close_location",
     "trend_slope",
+    "morning_volume_to_prev_day",
+    "morning_amount_to_prev_day",
+)
+MINUTE1_FULL_FEATURE_FIELDS = (
+    "full_day_return",
+    "full_day_range",
+    "full_day_realized_volatility",
+    "afternoon_return_1m",
+    "lunch_gap_return_1m",
 )
 
 
+def expected_minute1_times(full_day: bool = False) -> frozenset[time]:
+    """返回券商分时协议的精确时间点集合。"""
+    morning = _minute_times(FULL_MORNING_START, FULL_MORNING_END)
+    if not full_day:
+        return morning
+    # 实际历史协议上午含 09:30，下午首点为 13:01，因此全日共 241 点。
+    return morning | _minute_times(time(13, 1), FULL_AFTERNOON_END)
+
+
+def minute1_times_complete(values: pd.Series, full_day: bool = False) -> bool:
+    timestamps = pd.to_datetime(values, utc=True).dt.tz_convert("Asia/Shanghai")
+    return frozenset(timestamps.dt.time) == expected_minute1_times(full_day)
+
+
+def _minute_times(start: time, end: time) -> frozenset[time]:
+    cursor = datetime.combine(date.min, start)
+    boundary = datetime.combine(date.min, end)
+    values: set[time] = set()
+    while cursor <= boundary:
+        values.add(cursor.time())
+        cursor += timedelta(minutes=1)
+    return frozenset(values)
+
+
 def summarize_minute1_days(minutes: pd.DataFrame) -> pd.DataFrame:
-    """把完整 1 分钟行情压缩成无未来信息的日内量价特征。"""
+    """把上午半日 1 分钟行情压缩成 11:30 已知的午间决策特征。"""
     if minutes.empty:
         return _empty_minute1_summary()
     frame = minutes.copy()
@@ -74,8 +111,7 @@ def summarize_minute1_days(minutes: pd.DataFrame) -> pd.DataFrame:
         "Asia/Shanghai"
     )
     frame = frame[
-        frame["bar_end"].dt.time.between(time(9, 30), time(11, 30))
-        | frame["bar_end"].dt.time.between(time(13, 0), time(15, 0))
+        frame["bar_end"].dt.time.between(FULL_MORNING_START, FULL_MORNING_END)
     ]
     rows = [
         _summarize_minute1_day(day, trade_date)
@@ -107,15 +143,33 @@ def _summarize_minute1_day(
 
     total_volume = float(volume.sum())
     total_amount = float(amount.sum())
-    vwap = total_amount / total_volume if total_volume > 0 else float("nan")
+    average_price = (
+        pd.to_numeric(day["average_price"], errors="coerce")
+        if "average_price" in day
+        else pd.Series(index=day.index, dtype="float64")
+    )
+    valid_average = average_price[average_price.gt(0)]
+    vwap = (
+        float(valid_average.iloc[-1])
+        if not valid_average.empty
+        else total_amount / total_volume
+        if total_volume > 0
+        else float("nan")
+    )
+    preclose_values = (
+        pd.to_numeric(day["preclose"], errors="coerce")
+        if "preclose" in day
+        else pd.Series(index=day.index, dtype="float64")
+    )
+    valid_preclose = preclose_values[preclose_values.gt(0)]
+    preclose = (
+        float(valid_preclose.iloc[0]) if not valid_preclose.empty else float("nan")
+    )
     returns = close.pct_change().replace([np.inf, -np.inf], np.nan).fillna(0.0)
     log_returns = np.log(close).diff().replace([np.inf, -np.inf], np.nan).dropna()
     drawdown = close / close.cummax() - 1.0
-    morning = _minute1_window(day, time(9, 30), time(11, 30))
-    afternoon = _minute1_window(day, time(13, 0), time(15, 0))
-    last30 = _minute1_window(day, time(14, 30), time(15, 0))
-    buy_window = _minute1_window(day, BUY_START, BUY_END)
-    sell_window = _minute1_window(day, SELL_START, SELL_END)
+    first30 = _minute1_window(day, time(9, 30), time(10, 0))
+    last30 = _minute1_window(day, time(11, 0), time(11, 30))
     high = float(pd.to_numeric(day["high"], errors="coerce").max())
     low = float(pd.to_numeric(day["low"], errors="coerce").min())
     last_price = float(close.iloc[-1])
@@ -131,10 +185,9 @@ def _summarize_minute1_day(
         if total_volume > 0
         else float("nan")
     )
-    minute1_complete = len(day) == EXPECTED_MINUTE1_BARS and total_volume > 0
-    buy_volume = float(pd.to_numeric(buy_window["volume"], errors="coerce").sum())
-    sell_volume = float(
-        pd.to_numeric(sell_window["volume"], errors="coerce").sum()
+    minute1_complete = total_volume > 0 and minute1_times_complete(day["bar_end"])
+    last30_volume = float(
+        pd.to_numeric(last30["volume"], errors="coerce").sum()
     )
     return {
         "trade_date": pd.Timestamp(trade_date),
@@ -145,45 +198,40 @@ def _summarize_minute1_day(
         "volume": total_volume,
         "amount": total_amount,
         "vwap": vwap,
-        "intraday_return": last_price / first_price - 1.0,
-        "intraday_range": high / low - 1.0 if low > 0 else float("nan"),
+        "preclose": preclose,
+        "morning_gap_return": first_price / preclose - 1.0
+        if preclose > 0
+        else float("nan"),
+        "morning_return_1m": last_price / first_price - 1.0,
+        "morning_range": high / low - 1.0 if low > 0 else float("nan"),
+        "morning_average_return": vwap / preclose - 1.0
+        if preclose > 0 and vwap > 0
+        else float("nan"),
         "close_vwap": last_price / vwap - 1.0 if vwap > 0 else float("nan"),
         "realized_volatility": float(np.sqrt(np.square(log_returns).sum())),
         "downside_volatility": float(
             np.sqrt(np.square(log_returns[log_returns < 0]).sum())
         ),
         "max_drawdown": float(drawdown.min()),
-        "morning_return_1m": _minute1_window_return(morning),
-        "afternoon_return": _minute1_window_return(afternoon),
+        "first30_return": _minute1_window_return(first30),
         "last30_return": _minute1_window_return(last30),
-        "morning_volume_ratio": _minute1_volume_ratio(morning, total_volume),
-        "afternoon_volume_ratio": _minute1_volume_ratio(afternoon, total_volume),
-        "last30_volume_ratio": _minute1_volume_ratio(last30, total_volume),
+        "last30_volume_ratio": last30_volume / total_volume
+        if total_volume > 0
+        else float("nan"),
         "volume_concentration": float(volume.max() / total_volume)
         if total_volume > 0
         else float("nan"),
-        "amount_concentration": float(amount.max() / total_amount)
-        if total_amount > 0
-        else float("nan"),
         "zero_volume_ratio": float(volume.eq(0).mean()),
-        "median_minute_amount": float(amount.median()),
         "volume_weighted_abs_return": weighted_abs_return,
         "close_location": (last_price - low) / (high - low)
         if high > low
         else 0.5,
         "trend_slope": trend_slope,
-        "buy_vwap": _minute1_window_vwap(buy_window),
-        "buy_low": _minute1_window_price(buy_window, "low", "min"),
-        "buy_high": _minute1_window_price(buy_window, "high", "max"),
-        "buy_complete": minute1_complete and len(buy_window) >= 60 and buy_volume > 0,
-        "sell_vwap": _minute1_window_vwap(sell_window),
-        "sell_low": _minute1_window_price(sell_window, "low", "min"),
-        "sell_high": _minute1_window_price(sell_window, "high", "max"),
-        "sell_complete": minute1_complete
-        and len(sell_window) >= 120
-        and sell_volume > 0,
+        "morning_volume_to_prev_day": float("nan"),
+        "morning_amount_to_prev_day": float("nan"),
         "minute1_bars": len(day),
         "minute1_complete": minute1_complete,
+        "feature_contract": MINUTE1_MORNING_FEATURE_CONTRACT,
     }
 
 
@@ -200,30 +248,6 @@ def _minute1_window_return(window: pd.DataFrame) -> float:
     return float(prices.iloc[-1] / prices.iloc[0] - 1.0) if len(prices) > 1 else 0.0
 
 
-def _minute1_volume_ratio(window: pd.DataFrame, total_volume: float) -> float:
-    if total_volume <= 0 or window.empty:
-        return float("nan")
-    volume = pd.to_numeric(window["volume"], errors="coerce").fillna(0.0)
-    return float(volume.sum() / total_volume)
-
-
-def _minute1_window_vwap(window: pd.DataFrame) -> float:
-    if window.empty:
-        return float("nan")
-    volume = float(pd.to_numeric(window["volume"], errors="coerce").sum())
-    amount = float(pd.to_numeric(window["amount"], errors="coerce").sum())
-    return amount / volume if volume > 0 else float("nan")
-
-
-def _minute1_window_price(
-    window: pd.DataFrame, field: str, operation: str
-) -> float:
-    if window.empty:
-        return float("nan")
-    values = pd.to_numeric(window[field], errors="coerce")
-    return float(values.min() if operation == "min" else values.max())
-
-
 def _minute1_summary_columns() -> list[str]:
     return [
         "trade_date",
@@ -234,22 +258,112 @@ def _minute1_summary_columns() -> list[str]:
         "volume",
         "amount",
         "vwap",
+        "preclose",
         *MINUTE1_FEATURE_FIELDS,
-        "buy_vwap",
-        "buy_low",
-        "buy_high",
-        "buy_complete",
-        "sell_vwap",
-        "sell_low",
-        "sell_high",
-        "sell_complete",
         "minute1_bars",
         "minute1_complete",
+        "feature_contract",
     ]
 
 
 def _empty_minute1_summary() -> pd.DataFrame:
     return pd.DataFrame(columns=_minute1_summary_columns())
+
+
+def summarize_minute1_full_days(minutes: pd.DataFrame) -> pd.DataFrame:
+    """把完整 1 分钟行情压缩成收盘后全日研究摘要。"""
+    if minutes.empty:
+        return _empty_minute1_full_summary()
+    frame = minutes.copy()
+    frame["trade_date"] = pd.to_datetime(frame["trade_date"], errors="raise")
+    frame["bar_end"] = pd.to_datetime(frame["bar_end"], utc=True).dt.tz_convert(
+        "Asia/Shanghai"
+    )
+    frame = frame[
+        frame["bar_end"].dt.time.between(FULL_MORNING_START, FULL_MORNING_END)
+        | frame["bar_end"].dt.time.between(time(13, 1), FULL_AFTERNOON_END)
+    ]
+    rows = [
+        _summarize_minute1_full_day(day, trade_date)
+        for trade_date, day in frame.groupby("trade_date")
+    ]
+    return pd.DataFrame.from_records(
+        rows, columns=_minute1_full_summary_columns()
+    ).sort_values("trade_date").reset_index(drop=True)
+
+
+def _summarize_minute1_full_day(
+    day: pd.DataFrame, trade_date: pd.Timestamp
+) -> dict[str, object]:
+    day = day.drop_duplicates(subset=["bar_end"], keep="last").sort_values("bar_end")
+    close = pd.to_numeric(day["close"], errors="coerce")
+    day = day.loc[close.gt(0) & close.notna()].copy()
+    close = pd.to_numeric(day["close"], errors="coerce")
+    if day.empty:
+        return {column: None for column in _minute1_full_summary_columns()} | {
+            "trade_date": pd.Timestamp(trade_date),
+            "full_day_bars": 0,
+            "full_day_complete": False,
+        }
+    volume = pd.to_numeric(day["volume"], errors="coerce").fillna(0.0)
+    amount = pd.to_numeric(day["amount"], errors="coerce").fillna(0.0)
+    morning = _minute1_window(day, FULL_MORNING_START, FULL_MORNING_END)
+    afternoon = _minute1_window(day, time(13, 1), FULL_AFTERNOON_END)
+    high = float(pd.to_numeric(day["high"], errors="coerce").max())
+    low = float(pd.to_numeric(day["low"], errors="coerce").min())
+    total_volume = float(volume.sum())
+    total_amount = float(amount.sum())
+    log_returns = np.log(close).diff().replace([np.inf, -np.inf], np.nan).dropna()
+    morning_close = pd.to_numeric(morning["close"], errors="coerce").dropna()
+    afternoon_close = pd.to_numeric(afternoon["close"], errors="coerce").dropna()
+    complete = total_volume > 0 and minute1_times_complete(day["bar_end"], True)
+    return {
+        "trade_date": pd.Timestamp(trade_date),
+        "full_open": float(close.iloc[0]),
+        "full_high": high,
+        "full_low": low,
+        "full_close": float(close.iloc[-1]),
+        "full_volume": total_volume,
+        "full_amount": total_amount,
+        "full_vwap": total_amount / total_volume if total_volume > 0 else float("nan"),
+        "full_day_return": float(close.iloc[-1] / close.iloc[0] - 1.0),
+        "full_day_range": high / low - 1.0 if low > 0 else float("nan"),
+        "full_day_realized_volatility": float(np.sqrt(np.square(log_returns).sum())),
+        "afternoon_return_1m": _minute1_window_return(afternoon),
+        "lunch_gap_return_1m": (
+            float(afternoon_close.iloc[0] / morning_close.iloc[-1] - 1.0)
+            if not morning_close.empty and not afternoon_close.empty
+            else float("nan")
+        ),
+        "morning_bars": len(morning),
+        "afternoon_bars": len(afternoon),
+        "full_day_bars": len(day),
+        "full_day_complete": complete,
+        "feature_contract": MINUTE1_FULL_FEATURE_CONTRACT,
+    }
+
+
+def _minute1_full_summary_columns() -> list[str]:
+    return [
+        "trade_date",
+        "full_open",
+        "full_high",
+        "full_low",
+        "full_close",
+        "full_volume",
+        "full_amount",
+        "full_vwap",
+        *MINUTE1_FULL_FEATURE_FIELDS,
+        "morning_bars",
+        "afternoon_bars",
+        "full_day_bars",
+        "full_day_complete",
+        "feature_contract",
+    ]
+
+
+def _empty_minute1_full_summary() -> pd.DataFrame:
+    return pd.DataFrame(columns=_minute1_full_summary_columns())
 
 
 def summarize_trading_windows(minutes: pd.DataFrame) -> pd.DataFrame:
@@ -269,7 +383,18 @@ def summarize_trading_windows(minutes: pd.DataFrame) -> pd.DataFrame:
     buy = _summarize_execution_window(
         frame, BUY_START, BUY_END, EXPECTED_BUY_BARS, MIN_BUY_BARS, "buy"
     )
-    return full.merge(sell, on="trade_date", how="outer").merge(buy, on="trade_date", how="outer").sort_values("trade_date").reset_index(drop=True).assign(window_contract=WINDOW_CONTRACT)
+    pm_sell = _summarize_execution_window(
+        frame, time(13, 0), time(14, 0), EXPECTED_PM_SELL_BARS,
+        EXPECTED_PM_SELL_BARS, "pm_sell"
+    )
+    return (
+        full.merge(sell, on="trade_date", how="outer")
+        .merge(buy, on="trade_date", how="outer")
+        .merge(pm_sell, on="trade_date", how="outer")
+        .sort_values("trade_date")
+        .reset_index(drop=True)
+        .assign(window_contract=WINDOW_CONTRACT)
+    )
 
 
 def _summarize_full_day(frame: pd.DataFrame) -> pd.DataFrame:
@@ -408,7 +533,7 @@ def _full_columns() -> list[str]:
 
 def _empty_summary() -> pd.DataFrame:
     columns = _full_columns() + ["window_contract"]
-    for prefix in ("sell", "buy"):
+    for prefix in ("sell", "buy", "pm_sell"):
         columns.extend([f"{prefix}_vwap", f"{prefix}_low", f"{prefix}_high", f"{prefix}_bars", f"{prefix}_complete"])
     return pd.DataFrame(columns=columns)
 
@@ -570,4 +695,4 @@ def _decimal_or_none(value: object) -> Decimal | None:
     if value is None or pd.isna(value):
         return None
     return Decimal(str(value))
-# AI_GENERATE_END
+# AI_GENERATE_END- -

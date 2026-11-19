@@ -1,4 +1,4 @@
-<!-- AI_GENERATE_START----------------------------------------------------------------------------------------------------------------- -->
+<!-- AI_GENERATE_START------------------------------------------------------------------------------------------------------------------ -->
 <div align="center">
 
 # stock-trading
@@ -36,7 +36,7 @@ stock <action> [options]
 | 类型 | 命令 |
 | --- | --- |
 | 数据 | `data-collect`、`data-generate` |
-| 模型 | `model-prepare`、`model-train`、`model-rank`、`model-evaluate` |
+| 模型 | `model-prepare`、`model-train`、`model-rank`、`model-backtests`、`model-stability`、`model-evaluate` |
 | 交易 | `trade-buy`、`trade-sell` |
 | 券商 | `broker-check`、`broker-sync` |
 | 运维 | `system-clean`、`system-pull`、`system-push` |
@@ -55,14 +55,18 @@ stock trade-buy --help
 行情采集 -> derived 数据生成 -> Qlib 数据准备 -> 模型训练与回测 -> 横截面排名
         -> 卖出 / 买入 -> 券商订单同步 -> 已实现收益 -> 模型复盘
 ```
-模型命令不再通过 `--model` 选择模型：`model-prepare` 准备全部数据集，`model-train` 训练全部已配置模型；`model-rank`、`trade-buy`、`trade-sell`、`model-evaluate` 使用 `.env` 中的 `STOCK_TRADING_ACTIVE_MODEL`。
+`model-prepare` 准备全部数据集，`model-train` 默认训练全部已配置模型；`model-rank` 和 `model-stability` 可用 `--model` 指定研究模型，省略时使用 `.env` 中的 `STOCK_TRADING_ACTIVE_MODEL`。交易与复盘始终使用当前激活模型。
 数据处理分为三个阶段：
 
 - `data-collect`：采集并保存外部行情等 raw 原始数据。
 - `data-generate`：基于 raw 数据生成可复用的 derived 派生数据，例如股票、日线、基础指标、复权因子和分钟汇总数据。
 - `model-prepare`：只读取 derived 数据，转换为模型使用的 Qlib 数据，不直接依赖 raw 数据。
 
-系统将模型评分与交易执行分离：模型负责排名，确定性规则负责候选筛选、持仓轮换、价格与数量计算、T+1 时序、幂等恢复和订单状态跟踪。交易完成后，再以券商成交事实结算收益并进入下一轮复盘。
+系统将模型评分与交易执行分离：模型对全部有效股票生成完整横截面 `modelRank`，并仅使用历史排名形成平滑后的 `stableRank`；交易层再按券商权限、允许前缀、实时五档、价格和资金过滤并生成 `executableRank`。买入从最高可执行排名开始依次检查，当前候选不可执行时继续后续排名，不设置固定候选数量上限。持仓是否保留或淘汰只由过滤后的可执行排名、宽限日和最大持仓日决定。
+
+回测使用与实时交易一致的完整排名顺序，并通过 `--retain-rank-limit`、`--fallback-retain-rank-limit`、`--rank-grace-days` 和 `--max-holding-days` 描述持仓规则。`--slippage-bps` 与 `--order-fee` 用于成本压力情景，不改变模型原始排名。
+
+`model-stability` 采用 24 个月训练、6 个月验证、6 个月测试、每 3 个月滚动的 walk-forward 合同。模型至少取得 12 个有效收益月份和 100 笔闭合交易后才结束 `WARMUP`；回撤不超过 20% 可保持，20% 至 30% 进入风险观察，超过 30% 触发重新评估或重训。
 
 ## 消息推送
 
@@ -118,4 +122,4 @@ source ~/.bashrc
 - 模型输出不等于成交结果，任何真实交易仍需满足券商权限、资金、价格与市场规则。
 - 本项目用于技术研究与自动化验证，不构成投资建议。
 
-<!-- AI_GENERATE_END------------------------------------------------------------------------------------------------------------------ -->
+<!-- AI_GENERATE_END------------------------------------------------------------------------------------------------------------------- -->

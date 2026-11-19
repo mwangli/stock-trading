@@ -1,4 +1,4 @@
-# AI_GENERATE_START-5--------- ---------------------------------------------------------
+# AI_GENERATE_START---5----------- ---------------------------------------------------------
 from __future__ import annotations
 
 import logging
@@ -13,7 +13,9 @@ FIXED_TIME_URGENCY_STRATEGY = "FIXED_TIME_URGENCY"
 TRADING_MIN_PRICE = 0.01
 TRADING_MAX_PRICE = 1_000_000.0
 TRADING_ORDER_FEE = 5.0
-EXIT_POSITION = 5
+RETAIN_RANK_LIMIT = 5
+FALLBACK_RETAIN_RANK_LIMIT = 20
+RANK_GRACE_DAYS = 1
 TRADING_MAX_HOLDING_DAYS = 5
 TRADING_LIMIT_DOWN_LOOKBACK_DAYS = 10
 TRADING_MAX_RECENT_LIMIT_DOWNS = 2
@@ -24,8 +26,13 @@ MAX_ATTEMPTS = 12
 PASSIVE_FRACTION = 0.50
 NORMAL_FRACTION = 0.85
 DEFAULT_BROKER_BASE_URL = "https://weixin.citicsinfo.com/reqxml"
+STOCK_TRADING_HISTORY_DAYS = 1825
 BACKTEST_CAPITAL = 2_000
-MODEL_MIN_POSITIVE_MONTH_RATIO = 0.60
+MODEL_EVALUATION_OBSERVATIONS = 12
+MODEL_MIN_TOTAL_GROSS_RETURN = 0.0
+MODEL_MIN_POSITIVE_MONTH_RATIO = 0.50
+MODEL_MIN_CLOSED_TRADES = 100
+MODEL_MAX_DRAWDOWN = 0.30
 MODEL_TRAIN_SPLIT = (70, 15, 15)
 LOGGER = logging.getLogger(__name__)
 ENV_NAME_PATTERN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
@@ -41,8 +48,8 @@ REQUIRED_ENV_NAMES = (
 _LOADED_ENV_ROOTS: set[Path] = set()
 
 # 共享交易时间约定；不含数据访问或执行副作用。
-TRADING_TIME_CONTRACT = "fixed-model-matrix-v1"
-WINDOW_CONTRACT = "full-day-minute5-v3"
+TRADING_TIME_CONTRACT = "full-cross-sectional-rank-v3"
+WINDOW_CONTRACT = "full-day-minute5-v4"
 SELL_START = time(9, 30)
 SELL_END = time(11, 30)
 BUY_START = time(14, 0)
@@ -94,7 +101,9 @@ class AppConfig:
     trading_min_price: float
     trading_max_price: float
     trading_order_fee: float
-    exit_position: int
+    retain_rank_limit: int
+    fallback_retain_rank_limit: int
+    rank_grace_days: int
     trading_max_holding_days: int
     trading_limit_down_lookback_days: int
     trading_max_recent_limit_downs: int
@@ -112,6 +121,7 @@ class AppConfig:
     model_max_drawdown: float
     model_min_total_gross_return: float
     model_min_positive_month_ratio: float
+    model_min_closed_trades: int
     data_quality_min_ratio: float
     model_feature_batch_days: int = 60
 
@@ -145,10 +155,7 @@ class AppConfig:
             ),
             state_db_path=state_db_path,
             baostock_proxy=baostock_proxy,
-            market_history_days=min(
-                365 * 5,
-                max(365, _env_int("STOCK_TRADING_HISTORY_DAYS", 365 * 3)),
-            ),
+            market_history_days=STOCK_TRADING_HISTORY_DAYS,
             bark_device_key=os.getenv("DEVICE_KEY", "").strip(),
             broker_base_url=(
                 os.getenv("ZXBROKER_BASE_URL", DEFAULT_BROKER_BASE_URL).strip()
@@ -206,7 +213,9 @@ class AppConfig:
             trading_min_price=TRADING_MIN_PRICE,
             trading_max_price=TRADING_MAX_PRICE,
             trading_order_fee=TRADING_ORDER_FEE,
-            exit_position=EXIT_POSITION,
+            retain_rank_limit=RETAIN_RANK_LIMIT,
+            fallback_retain_rank_limit=FALLBACK_RETAIN_RANK_LIMIT,
+            rank_grace_days=RANK_GRACE_DAYS,
             trading_max_holding_days=TRADING_MAX_HOLDING_DAYS,
             trading_limit_down_lookback_days=TRADING_LIMIT_DOWN_LOOKBACK_DAYS,
             trading_max_recent_limit_downs=TRADING_MAX_RECENT_LIMIT_DOWNS,
@@ -230,17 +239,11 @@ class AppConfig:
             backtest_capital=max(
                 1, _env_int("BACKTEST_CAPITAL", BACKTEST_CAPITAL)
             ),
-            model_evaluation_observations=max(
-                3,
-                _env_int("MODEL_EVALUATION_OBSERVATIONS", 6),
-            ),
-            model_max_drawdown=min(
-                1.0, max(0.0, _env_float("MODEL_MAX_DRAWDOWN", 0.10))
-            ),
-            model_min_total_gross_return=_env_float(
-                "MODEL_MIN_TOTAL_GROSS_RETURN", 0
-            ),
+            model_evaluation_observations=MODEL_EVALUATION_OBSERVATIONS,
+            model_max_drawdown=MODEL_MAX_DRAWDOWN,
+            model_min_total_gross_return=MODEL_MIN_TOTAL_GROSS_RETURN,
             model_min_positive_month_ratio=MODEL_MIN_POSITIVE_MONTH_RATIO,
+            model_min_closed_trades=MODEL_MIN_CLOSED_TRADES,
             data_quality_min_ratio=min(
                 1.0,
                 max(
@@ -327,4 +330,4 @@ def _env_float(name: str, default: float) -> float:
         return float(value)
     except ValueError:
         raise ValueError(f"环境变量 {name} 必须是数字") from None
-# AI_GENERATE_END-5--------- ---------------------------------------------------------
+# AI_GENERATE_END---5----------- ---------------------------------------------------------

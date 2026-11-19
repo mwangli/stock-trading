@@ -1,4 +1,4 @@
-# AI_GENERATE_START -
+# AI_GENERATE_START- -
 from __future__ import annotations
 
 import logging
@@ -168,10 +168,10 @@ def trading_workflow(
         account_snapshot["total_position"],
         account_snapshot["frozen_amount"],
     )
-    execution = OrderExecutionOrchestrator(config, store, broker)
+    execution = OrderExecutionOrchestrator(config, store, broker, spec.strategy)
     model = create_research_model(config, spec)
     selection = LiveTradingOrchestrator(
-        config, store, broker, spec.model_id, model.qlib_dir
+        config, store, broker, spec.model_id, model.qlib_dir, spec.strategy
     ).select_targets(business_date, side)
     executed: list[dict[str, object]] = []
     for target in selection["targets"]:
@@ -200,4 +200,4 @@ def _build_broker(config: AppConfig) -> ZXBrokerClient:
 
 
 # AI_GENERATE_END----------------------------------------------- -------------------------------------
-# AI_GENERATE_END -
+# AI_GENERATE_END- -

@@ -1,4 +1,4 @@
-# AI_GENERATE_START-2------- ----------
+# AI_GENERATE_START---3---------- ----------
 from __future__ import annotations
 
 import hashlib
@@ -6,7 +6,13 @@ import json
 from dataclasses import dataclass
 from pathlib import Path
 
-from stock_trading.config import TRADING_TIME_CONTRACT
+from stock_trading.config import (
+    FALLBACK_RETAIN_RANK_LIMIT,
+    RANK_GRACE_DAYS,
+    RETAIN_RANK_LIMIT,
+    TRADING_MAX_HOLDING_DAYS,
+    TRADING_TIME_CONTRACT,
+)
 
 
 @dataclass(frozen=True)
@@ -17,6 +23,8 @@ class StrategySpec:
     display_name: str
     label_contract: str
     signal_timing: str
+    rank_ready_time: str
+    execution_date_offset: int
     sell_window: tuple[str, str]
     buy_window: tuple[str, str]
     price_benchmark: str
@@ -35,6 +43,7 @@ class ModelSpec:
     feature_set: str
     business_description: str
     algorithm_parameters: dict[str, object]
+    training_objective: str
     required_fields: tuple[str, ...]
     strategy: StrategySpec
 
@@ -62,6 +71,8 @@ L1_STRATEGY = StrategySpec(
     display_name="全天先卖后买、日均价 T+1",
     label_contract="daily_vwap(D+2) / daily_vwap(D+1) - 1",
     signal_timing="after-close",
+    rank_ready_time="15:00",
+    execution_date_offset=1,
     sell_window=("09:30", "15:00"),
     buy_window=("09:30", "15:00"),
     price_benchmark="daily-vwap",
@@ -69,25 +80,31 @@ L1_STRATEGY = StrategySpec(
 )
 L2_STRATEGY = StrategySpec(
     strategy_id="T1_AM_SELL_PM_BUY",
-    display_name="分钟特征、全天日均价 T+1",
-    label_contract="daily_vwap(D+2) / daily_vwap(D+1) - 1",
+    display_name="分钟特征、上午卖出下午买入 T+1",
+    label_contract=(
+        "sell_vwap(D+2,09:30-11:30) / buy_vwap(D+1,14:00-15:00) - 1"
+    ),
     signal_timing="after-close",
-    sell_window=("09:30", "15:00"),
-    buy_window=("09:30", "15:00"),
-    price_benchmark="daily-vwap",
-    holding_policy="RANK_EXIT_OR_MAX_HOLD",
+    rank_ready_time="15:00",
+    execution_date_offset=1,
+    sell_window=("09:30", "11:30"),
+    buy_window=("14:00", "15:00"),
+    price_benchmark="window-vwap",
+    holding_policy="FIXED_NEXT_TRADING_DAY",
 )
-L3_PLANNED_STRATEGY = StrategySpec(
+L3_STRATEGY = StrategySpec(
     strategy_id="T1_PM_SELL_PM_BUY",
     display_name="午间分钟决策、下午先卖后买",
     label_contract=(
         "sell_vwap(D+1,13:00-14:00) / buy_vwap(D,14:00-15:00) - 1"
     ),
     signal_timing="after-noon-rank",
+    rank_ready_time="11:30",
+    execution_date_offset=0,
     sell_window=("13:00", "14:00"),
     buy_window=("14:00", "15:00"),
-    price_benchmark="minute1-window-vwap",
-    holding_policy="FIXED_NEXT_TRADING_DAY",
+    price_benchmark="window-vwap",
+    holding_policy="RANK_EXIT_OR_MAX_HOLD",
 )
 
 ALGORITHMS: dict[str, dict[str, object]] = {
@@ -126,6 +143,7 @@ def _models_for_level(
                 f"{strategy.display_name}的 {algorithm} 横截面排名模型"
             ),
             algorithm_parameters=dict(parameters),
+            training_objective="regression",
             required_fields=required_fields,
             strategy=strategy,
         )
@@ -133,20 +151,96 @@ def _models_for_level(
     )
 
 
+_L1_MODELS = _models_for_level(
+    "L1",
+    "daily",
+    "DailyAlpha158Basic",
+    ("daily", "basic", "factor"),
+    L1_STRATEGY,
+)
+L1_RANKING_MODEL = ModelSpec(
+    model_id="L1_daily_LightGBMRank",
+    data_level="L1",
+    dataset_id="L1_daily",
+    algorithm="LightGBM",
+    feature_frequency="daily",
+    feature_set="DailyAlpha158Basic",
+    business_description="全天先卖后买、日均价 T+1 的 LightGBM 横截面排序模型",
+    algorithm_parameters=dict(ALGORITHMS["LightGBM"]),
+    training_objective="ranking",
+    required_fields=("daily", "basic", "factor"),
+    strategy=L1_STRATEGY,
+)
+L1_ENSEMBLE_MODEL = ModelSpec(
+    model_id="L1_daily_Ensemble",
+    data_level="L1",
+    dataset_id="L1_daily",
+    algorithm="Ensemble",
+    feature_frequency="daily",
+    feature_set="DailyAlpha158Basic",
+    business_description="全天先卖后买、日均价 T+1 的 LightGBM/XGBoost 排名集成模型",
+    algorithm_parameters={
+        "members": {
+            "LightGBM": dict(ALGORITHMS["LightGBM"]),
+            "XGBoost": dict(ALGORITHMS["XGBoost"]),
+        }
+    },
+    training_objective="rank_ensemble",
+    required_fields=("daily", "basic", "factor"),
+    strategy=L1_STRATEGY,
+)
+_L2_MODELS = _models_for_level(
+    "L2",
+    "minute5",
+    "DailyAlpha158BasicMinute5Path",
+    ("daily", "basic", "factor", "minute5"),
+    L2_STRATEGY,
+)
+L2_RANKING_MODEL = ModelSpec(
+    model_id="L2_minute5_LightGBMRank",
+    data_level="L2",
+    dataset_id="L2_minute5",
+    algorithm="LightGBM",
+    feature_frequency="minute5",
+    feature_set="DailyAlpha158BasicMinute5Path",
+    business_description="上午卖出下午买入 T+1 的 LightGBM 横截面排序模型",
+    algorithm_parameters=dict(ALGORITHMS["LightGBM"]),
+    training_objective="ranking",
+    required_fields=("daily", "basic", "factor", "minute5"),
+    strategy=L2_STRATEGY,
+)
+L2_ENSEMBLE_MODEL = ModelSpec(
+    model_id="L2_minute5_Ensemble",
+    data_level="L2",
+    dataset_id="L2_minute5",
+    algorithm="Ensemble",
+    feature_frequency="minute5",
+    feature_set="DailyAlpha158BasicMinute5Path",
+    business_description="上午卖出下午买入 T+1 的 LightGBM/XGBoost 排名集成模型",
+    algorithm_parameters={
+        "members": {
+            "LightGBM": dict(ALGORITHMS["LightGBM"]),
+            "XGBoost": dict(ALGORITHMS["XGBoost"]),
+        }
+    },
+    training_objective="rank_ensemble",
+    required_fields=("daily", "basic", "factor", "minute5"),
+    strategy=L2_STRATEGY,
+)
+
 MODEL_SPECS = (
+    *_L1_MODELS,
+    L1_RANKING_MODEL,
+    L1_ENSEMBLE_MODEL,
+    *_L2_MODELS,
+    L2_RANKING_MODEL,
+    L2_ENSEMBLE_MODEL,
     *_models_for_level(
-        "L1",
-        "daily",
-        "DailyAlpha158Basic",
-        ("daily", "basic", "factor"),
-        L1_STRATEGY,
-    ),
-    *_models_for_level(
-        "L2",
-        "minute5",
-        "DailyAlpha158BasicMinute5Path",
-        ("daily", "basic", "factor", "minute5"),
-        L2_STRATEGY,
+        "L3",
+        "minute1_morning",
+        "LaggedDailyBasicMinute1MorningPath",
+        ("daily", "basic", "factor", "minute1_morning", "minute5"),
+        L3_STRATEGY,
     ),
 )
 DEFAULT_MODEL_ID = "L1_daily_LightGBM"
@@ -174,7 +268,7 @@ def supported_model_ids() -> tuple[str, ...]:
 
 
 def resolve_model_spec(value: str | None) -> ModelSpec:
-    """只接受第一阶段四个完整模型 ID。"""
+    """只接受当前已配置的完整模型 ID。"""
     model_id = value.strip() if value and value.strip() else DEFAULT_MODEL_ID
     try:
         return _MODEL_BY_ID[model_id]
@@ -185,7 +279,8 @@ def resolve_model_spec(value: str | None) -> ModelSpec:
         ) from None
 
 
-QLIB_CONTRACT_VERSION = "19"
+QLIB_CONTRACT_VERSION = "21"
+RANKING_CONTRACT_VERSION = "full-cross-sectional-rank-v1"
 MIN_QLIB_TRADING_DAYS = 63
 
 
@@ -197,13 +292,19 @@ def strategy_contract(spec: ModelSpec) -> dict[str, object]:
         "featureLevel": spec.data_level,
         "featureFrequency": spec.feature_frequency,
         "signalTiming": strategy.signal_timing,
+        "rankReadyTime": strategy.rank_ready_time,
+        "executionDateOffset": strategy.execution_date_offset,
         "sellWindow": list(strategy.sell_window),
         "buyWindow": list(strategy.buy_window),
         "priceBenchmark": strategy.price_benchmark,
         "holdingPolicy": strategy.holding_policy,
         "labelContract": strategy.label_contract,
-        "exitPosition": 5,
-        "exitFallbackPosition": 20,
+        "rankingSource": "FULL_CROSS_SECTIONAL_RANK",
+        "candidateSelection": "SEQUENTIAL_EXECUTABLE_SCAN",
+        "retainRankLimit": RETAIN_RANK_LIMIT,
+        "fallbackRetainRankLimit": FALLBACK_RETAIN_RANK_LIMIT,
+        "rankGraceDays": RANK_GRACE_DAYS,
+        "maxHoldingDays": TRADING_MAX_HOLDING_DAYS,
     }
 
 
@@ -229,4 +330,4 @@ def expected_qlib_contract(spec: ModelSpec) -> str:
     return f"{QLIB_CONTRACT_VERSION}:{spec.dataset_id}:{strategy_contract_hash(spec)}"
 
 
-# AI_GENERATE_END-2------- ----------
+# AI_GENERATE_END---3---------- ----------

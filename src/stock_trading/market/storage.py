@@ -1,4 +1,4 @@
-# AI_GENERATE_START--
+# AI_GENERATE_START----
 from __future__ import annotations
 
 from dataclasses import dataclass, field
@@ -488,7 +488,7 @@ class ParquetMarketStore:
         )
 
     def write_minute1_history(self, code: str, bars: list[MinuteBar]) -> Path:
-        """按股票和月份只保存券商 1 分钟原始行情。"""
+        """按股票和月份保存历史、当日共用的券商 1 分钟原始行情。"""
         if not bars:
             raise ValueError(f"Refusing to write empty minute history: {code}")
         incoming = _normalize_minute1_frame(
@@ -582,7 +582,19 @@ class ParquetMarketStore:
         ]
 
     def read_minute1_summaries(self, code: str) -> pd.DataFrame:
+        """兼容旧调用名，读取 11:30 可用的上午摘要。"""
+        return self.read_minute1_morning_summaries(code)
+
+    def read_minute1_morning_summaries(self, code: str) -> pd.DataFrame:
         target = self._minute1_summary_path(code)
+        if not target.is_file():
+            return pd.DataFrame()
+        frame = _read_parquet_file(target)
+        frame["trade_date"] = pd.to_datetime(frame["trade_date"], errors="raise")
+        return frame.sort_values("trade_date").reset_index(drop=True)
+
+    def read_minute1_full_summaries(self, code: str) -> pd.DataFrame:
+        target = self._minute1_full_summary_path(code)
         if not target.is_file():
             return pd.DataFrame()
         frame = _read_parquet_file(target)
@@ -661,11 +673,13 @@ class ParquetMarketStore:
         start_date: date,
         end_date: date,
     ) -> dict[str, object]:
-        """从原始 1 分钟行情重建指定范围的日级特征。"""
+        """从统一 1 分钟原始行情重建上午和全日两套摘要。"""
         from stock_trading.market.transform import summarize_minute1_days
+        from stock_trading.market.transform import summarize_minute1_full_days
 
         rebuilt_codes = 0
         rebuilt_rows = 0
+        rebuilt_full_rows = 0
         missing_codes: list[str] = []
         for code in codes:
             raw = self.read_minute1_history(code, start_date, end_date)
@@ -673,16 +687,56 @@ class ParquetMarketStore:
                 missing_codes.append(code)
                 continue
             generated = summarize_minute1_days(raw)
+            generated = generated[
+                generated["minute1_complete"].fillna(False).astype(bool)
+            ]
             if generated.empty:
                 missing_codes.append(code)
                 continue
+            try:
+                daily = self.read_daily_history(code).set_index("trade_date")
+                daily_volume = pd.to_numeric(
+                    daily["volume"], errors="coerce"
+                ).sort_index()
+                daily_amount = pd.to_numeric(
+                    daily["amount"], errors="coerce"
+                ).sort_index()
+                dates = pd.DatetimeIndex(generated["trade_date"])
+                previous_points = dates - pd.Timedelta(nanoseconds=1)
+                aligned_volume = daily_volume.reindex(
+                    previous_points, method="ffill"
+                ).where(
+                    lambda values: values.gt(0)
+                )
+                aligned_amount = daily_amount.reindex(
+                    previous_points, method="ffill"
+                ).where(
+                    lambda values: values.gt(0)
+                )
+                generated["morning_volume_to_prev_day"] = (
+                    pd.to_numeric(generated["volume"], errors="coerce").to_numpy()
+                    / aligned_volume.to_numpy()
+                )
+                generated["morning_amount_to_prev_day"] = (
+                    pd.to_numeric(generated["amount"], errors="coerce").to_numpy()
+                    / aligned_amount.to_numpy()
+                )
+            except (OSError, ValueError, KeyError, AttributeError):
+                generated["morning_volume_to_prev_day"] = float("nan")
+                generated["morning_amount_to_prev_day"] = float("nan")
             self._write_minute1_summaries(code, generated)
+            full = summarize_minute1_full_days(raw)
+            full = full[full["full_day_complete"].fillna(False).astype(bool)]
+            if not full.empty:
+                self._write_minute1_full_summaries(code, full)
+                rebuilt_full_rows += len(full)
             rebuilt_codes += 1
             rebuilt_rows += len(generated)
         return {
             "requestedCodes": len(codes),
             "rebuiltCodes": rebuilt_codes,
             "rebuiltRows": rebuilt_rows,
+            "rebuiltFullRows": rebuilt_full_rows,
             "missingRawCodes": len(missing_codes),
             "missingRawSamples": missing_codes[:20],
         }
@@ -769,16 +823,48 @@ class ParquetMarketStore:
         )
 
     def _minute1_summary_path(self, code: str) -> Path:
-        return self._derived_root / "minute1_summary" / f"code={code}" / "features.parquet"
+        return (
+            self._derived_root
+            / "minute1_morning_summary"
+            / f"code={code}"
+            / "features.parquet"
+        )
+
+    def _minute1_full_summary_path(self, code: str) -> Path:
+        return (
+            self._derived_root
+            / "minute1_full_summary"
+            / f"code={code}"
+            / "features.parquet"
+        )
 
     def _write_minute1_summaries(
         self, code: str, generated: pd.DataFrame
     ) -> Path:
         target = self._minute1_summary_path(code)
-        existing = self.read_minute1_summaries(code)
+        existing = self.read_minute1_morning_summaries(code)
         frames = [frame for frame in (existing, generated) if not frame.empty]
         if not frames:
             raise ValueError(f"Refusing to write empty minute1 summary: {code}")
+        summary = pd.concat(frames, ignore_index=True)
+        summary["trade_date"] = pd.to_datetime(
+            summary["trade_date"], errors="raise"
+        )
+        summary = (
+            summary.drop_duplicates(subset=["trade_date"], keep="last")
+            .sort_values("trade_date")
+            .reset_index(drop=True)
+        )
+        return self._write_frame(target, summary)
+
+    def _write_minute1_full_summaries(
+        self, code: str, generated: pd.DataFrame
+    ) -> Path:
+        target = self._minute1_full_summary_path(code)
+        existing = self.read_minute1_full_summaries(code)
+        frames = [frame for frame in (existing, generated) if not frame.empty]
+        if not frames:
+            raise ValueError(f"Refusing to write empty minute1 full summary: {code}")
         summary = pd.concat(frames, ignore_index=True)
         summary["trade_date"] = pd.to_datetime(
             summary["trade_date"], errors="raise"
@@ -808,4 +894,4 @@ def _normalize_minute1_frame(frame: pd.DataFrame, code: str) -> pd.DataFrame:
     for field in ("bar_start", "bar_end"):
         normalized[field] = pd.to_datetime(normalized[field], utc=True).dt.tz_convert("Asia/Shanghai")
     return normalized.drop_duplicates(subset=["bar_end"], keep="last").sort_values("bar_end").reset_index(drop=True)
-# AI_GENERATE_END--
+# AI_GENERATE_END----

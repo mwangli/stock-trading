@@ -1,15 +1,16 @@
-# AI_GENERATE_START ----
+# AI_GENERATE_START- ------------
 from __future__ import annotations
 
 import json
 import hashlib
 import logging
 import shutil
-from dataclasses import replace
+from dataclasses import asdict, replace
 from datetime import date, time, timedelta
 from pathlib import Path
 
 import pandas as pd
+import numpy as np
 
 from stock_trading.config import AppConfig, TRADING_TIME_CONTRACT
 from stock_trading.market.domain import (
@@ -19,12 +20,13 @@ from stock_trading.market.domain import (
     research_codes,
     shanghai_now,
     shift_trade_date,
-    tradable_days,
+    trade_dates,
     utc_now,
 )
 from stock_trading.market.quality import (
     audit_research_quality,
     factors_valid,
+    minute1_codes_on,
     minute5_codes_on,
     require_data_quality,
     research_coverage_ranges,
@@ -52,7 +54,11 @@ from stock_trading.research.config import (
     ModelSpec,
     strategy_contract_hash,
 )
-from stock_trading.research.model import automatic_model_segments, create_research_model
+from stock_trading.research.model import (
+    automatic_model_segments,
+    create_research_model,
+    walk_forward_model_segments,
+)
 from stock_trading.state.store import StateStore
 from stock_trading.state.workflows import _record_task
 from stock_trading.trading.post_trade import ModelReviewService, RealizedProfitService
@@ -123,19 +129,36 @@ def prepare_workflow(
 def rank_workflow(
     config: AppConfig, spec: ModelSpec, prediction_date: date | None
 ) -> dict[str, object]:
-    """收盘且数据就绪后生成 D 信号，明确用于下一交易日买入。"""
+    """按模型信号截止时间生成完整横截面排名。"""
     now = shanghai_now()
     store = ParquetMarketStore(config.market_dir)
     if prediction_date is None:
-        prediction_date = latest_completed_trade_date(now)
+        prediction_date = (
+            now.date()
+            if spec.strategy.execution_date_offset == 0
+            and now.date() in trade_dates(now.year)
+            else latest_completed_trade_date(now)
+        )
+    rank_ready_time = time.fromisoformat(spec.strategy.rank_ready_time)
     if prediction_date > now.date() or (
-        prediction_date == now.date() and now.time() < time(15, 0)
+        prediction_date == now.date() and now.time() < rank_ready_time
     ):
-        raise ValueError("排名只能使用已经收盘的交易日数据")
-    execution_date = shift_trade_date(prediction_date, 1)
+        raise ValueError(
+            f"{spec.data_level} 排名只能在 {spec.strategy.rank_ready_time} 后生成"
+        )
+    execution_date = (
+        prediction_date
+        if spec.strategy.execution_date_offset == 0
+        else shift_trade_date(
+            prediction_date, spec.strategy.execution_date_offset
+        )
+    )
     LOGGER.info("开始生成完整横截面预测：预测日期=%s", prediction_date)
     state_store = StateStore(config.state_db_path)
-    _assert_task_success(state_store, "COLLECT_DAILY", prediction_date)
+    if spec.data_level == "L3":
+        _assert_task_success(state_store, "COLLECT_MINUTE1", prediction_date)
+    else:
+        _assert_task_success(state_store, "COLLECT_DAILY", prediction_date)
     if spec.feature_frequency == "minute5":
         _assert_task_success(state_store, "COLLECT_MINUTE5", prediction_date)
     model = create_research_model(config, spec)
@@ -143,6 +166,12 @@ def rank_workflow(
     metadata_codes = live_codes(stocks, prediction_date)
     if spec.feature_frequency == "minute5":
         current_codes = minute5_codes_on(store, metadata_codes, prediction_date)
+    elif spec.feature_frequency == "minute1_morning":
+        current_codes = minute1_codes_on(
+            ParquetMarketStore(config.market_dir, source="derived"),
+            metadata_codes,
+            prediction_date,
+        )
     else:
         current_codes = metadata_codes
     expected_instruments = {
@@ -161,12 +190,8 @@ def rank_workflow(
         len(ready_instruments),
         config.data_quality_min_ratio,
     )
-    tradable_instruments = (
-        _tradable_pool(store, current_codes, prediction_date, config)
-        & ready_instruments
-    )
-    if not tradable_instruments:
-        raise ValueError(f"目标日期没有可交易股票：{prediction_date}")
+    if not ready_instruments:
+        raise ValueError(f"目标日期没有可排名股票：{prediction_date}")
     model_dir = model_directory(config.model_dir, spec)
     if not model_artifacts_valid(model_dir, spec):
         raise ValueError(
@@ -177,11 +202,11 @@ def rank_workflow(
         model_dir,
         prediction_path,
         prediction_date,
-        tradable_instruments,
+        ready_instruments,
     )
     if existing is None:
         prediction = model.rank(
-            prediction_date, eligible_instruments=tradable_instruments
+            prediction_date, eligible_instruments=ready_instruments
         )
         state = state_store.import_prediction_artifact(
             model_dir, Path(str(prediction["path"]))
@@ -452,8 +477,10 @@ def run_backtest(
     qlib_dir: Path,
     model_dir: Path,
     backtest_id: str,
-    exit_fallback_position: int = 20,
+    fallback_retain_rank_limit: int = 20,
     rank_grace_days: int = 1,
+    slippage_bps: float = 10.0,
+    order_fee: float | None = None,
 ) -> dict[str, object]:
     set_log_context(progress="1/1", target=f"资金={config.backtest_capital}")
     return run_portfolio_backtest(
@@ -463,8 +490,10 @@ def run_backtest(
         backtest_directory(config.backtest_dir, backtest_id),
         config.backtest_capital,
         qlib_dir=qlib_dir,
-        exit_fallback_position=exit_fallback_position,
+        fallback_retain_rank_limit=fallback_retain_rank_limit,
         rank_grace_days=rank_grace_days,
+        slippage_bps=slippage_bps,
+        order_fee=order_fee,
     )
 
 
@@ -473,26 +502,38 @@ def run_backtest_pipeline(
     spec: ModelSpec,
     force: bool = False,
     backtest_id: str | None = None,
-    exit_position: int | None = None,
-    exit_fallback_position: int = 20,
+    retain_rank_limit: int | None = None,
+    fallback_retain_rank_limit: int = 20,
     rank_grace_days: int = 1,
     max_holding_days: int | None = None,
     capital: int | None = None,
+    slippage_bps: float = 10.0,
+    order_fee: float | None = None,
 ) -> dict[str, object]:
     """独立执行已训练模型的回测，不触发准备或训练。"""
     if rank_grace_days < 0:
         raise ValueError("rank_grace_days 必须为非负整数")
-    if exit_position is not None and exit_position <= 0:
-        raise ValueError("exit_position 必须大于 0")
-    if exit_fallback_position <= 0:
-        raise ValueError("exit_fallback_position 必须大于 0")
+    if retain_rank_limit is not None and retain_rank_limit <= 0:
+        raise ValueError("retain_rank_limit 必须大于 0")
+    if fallback_retain_rank_limit <= 0:
+        raise ValueError("fallback_retain_rank_limit 必须大于 0")
     if max_holding_days is not None and max_holding_days <= 0:
         raise ValueError("max_holding_days 必须大于 0")
     if capital is not None and capital <= 0:
         raise ValueError("capital 必须大于 0")
+    if slippage_bps < 0:
+        raise ValueError("slippage_bps 必须为非负数")
+    if order_fee is not None and order_fee < 0:
+        raise ValueError("order_fee 必须为非负数")
     config = replace(
         config,
-        exit_position=config.exit_position if exit_position is None else exit_position,
+        retain_rank_limit=(
+            config.retain_rank_limit
+            if retain_rank_limit is None
+            else retain_rank_limit
+        ),
+        fallback_retain_rank_limit=fallback_retain_rank_limit,
+        rank_grace_days=rank_grace_days,
         trading_max_holding_days=(
             config.trading_max_holding_days
             if max_holding_days is None
@@ -500,6 +541,10 @@ def run_backtest_pipeline(
         ),
         backtest_capital=config.backtest_capital if capital is None else capital,
     )
+    if config.fallback_retain_rank_limit < config.retain_rank_limit:
+        raise ValueError(
+            "fallback_retain_rank_limit 不能小于 retain_rank_limit"
+        )
     model = create_research_model(config, spec)
     model_dir = model.artifact_dir
     if not model_artifacts_valid(model_dir, spec):
@@ -510,8 +555,10 @@ def run_backtest_pipeline(
         config,
         spec,
         model_dir,
-        exit_fallback_position=exit_fallback_position,
+        fallback_retain_rank_limit=fallback_retain_rank_limit,
         rank_grace_days=rank_grace_days,
+        slippage_bps=slippage_bps,
+        order_fee=order_fee,
     )
     target = backtest_directory(config.backtest_dir, resolved_backtest_id)
     if (
@@ -519,7 +566,14 @@ def run_backtest_pipeline(
         and backtest_artifact_valid(
             target,
             initial_cash=config.backtest_capital,
+            retain_rank_limit=config.retain_rank_limit,
+            fallback_retain_rank_limit=fallback_retain_rank_limit,
+            rank_grace_days=rank_grace_days,
             max_holding_days=config.trading_max_holding_days,
+            slippage_bps=slippage_bps,
+            order_fee=(
+                config.trading_order_fee if order_fee is None else order_fee
+            ),
         )
     ):
         return {
@@ -535,8 +589,10 @@ def run_backtest_pipeline(
         model.qlib_dir,
         model_dir,
         resolved_backtest_id,
-        exit_fallback_position=exit_fallback_position,
+        fallback_retain_rank_limit=fallback_retain_rank_limit,
         rank_grace_days=rank_grace_days,
+        slippage_bps=slippage_bps,
+        order_fee=order_fee,
     )
     evaluation = evaluate_candidate(
         config, spec, model_dir, result, resolved_backtest_id
@@ -583,9 +639,17 @@ def evaluate_candidate(
     if not backtest_artifact_valid(
         backtest_directory(config.backtest_dir, backtest_id),
         initial_cash=config.backtest_capital,
+        retain_rank_limit=config.retain_rank_limit,
+        fallback_retain_rank_limit=config.fallback_retain_rank_limit,
+        rank_grace_days=config.rank_grace_days,
         max_holding_days=config.trading_max_holding_days,
+        slippage_bps=float(backtest["config"]["slippage_bps"]),
+        order_fee=float(backtest["config"]["order_fee"]),
     ):
         raise ValueError("模型回测制品不完整")
+    robustness = _backtest_robustness(
+        backtest_directory(config.backtest_dir, backtest_id), backtest
+    )
     return {
         "createdAt": utc_now().isoformat(),
         "modelId": spec.model_id,
@@ -604,6 +668,273 @@ def evaluate_candidate(
             "monthlyPerformance": backtest["monthlyPerformance"],
             "monthlyReturnStability": backtest["monthlyReturnStability"],
         },
+        "robustness": robustness,
+        "stressResults": {
+            "status": "REQUIRES_SCENARIO_RUNS",
+            "requiredSlippageMultipliers": [1, 2, 3],
+            "feeMultipliers": [1, 1, 2],
+        },
+    }
+
+
+def run_stability_evaluation(
+    config: AppConfig,
+    spec: ModelSpec,
+    *,
+    force: bool = False,
+) -> dict[str, object]:
+    """以 24/6/6 月、每 3 月滚动的窗口评估模型稳定性。"""
+    gate_version = "wf-8-joint-20pct-v1"
+    model = create_research_model(config, spec)
+    calendar_path = model.qlib_dir / "calendars" / "day.txt"
+    windows = walk_forward_model_segments(
+        calendar_path, label_horizon=spec.label_horizon
+    )
+    root = config.backtest_dir / "stability" / spec.model_id
+    report_path = root / "stability-report.json"
+    if report_path.is_file() and not force:
+        existing = json.loads(report_path.read_text(encoding="utf-8"))
+        if (existing.get("stabilityGate") or {}).get("version") == gate_version:
+            return existing
+    root.mkdir(parents=True, exist_ok=True)
+    results: list[dict[str, object]] = []
+    for index, segments in enumerate(windows, start=1):
+        window_id = (
+            f"wf_{index:02d}_{segments.test_start.isoformat()}_"
+            f"{segments.test_end.isoformat()}"
+        )
+        window_root = root / window_id
+        model_target = window_root / "model"
+        backtest_target = window_root / "backtest"
+        if force:
+            shutil.rmtree(window_root, ignore_errors=True)
+        if not model_artifacts_valid(model_target, spec):
+            model.train(model_target, segments)
+        backtest = run_portfolio_backtest(
+            config,
+            spec,
+            model_target,
+            backtest_target,
+            config.backtest_capital,
+            qlib_dir=model.qlib_dir,
+            fallback_retain_rank_limit=config.fallback_retain_rank_limit,
+        )
+        metrics = json.loads(
+            (model_target / "metrics.json").read_text(encoding="utf-8")
+        )["metrics"]
+        robustness = _backtest_robustness(
+            backtest_target,
+            backtest,
+            period_start=segments.test_start,
+            period_end=segments.test_end,
+        )
+        window_checks = {
+            "rankIcPositive": float(metrics.get("rankIcMean", 0.0)) > 0,
+            "grossReturnPositive": float(backtest["grossReturnBeforeFees"]) > 0,
+            "maxDrawdownWithin20Pct": (
+                abs(float(backtest["maxDrawdown"])) <= 0.20
+            ),
+        }
+        passed = all(window_checks.values())
+        results.append(
+            {
+                "windowId": window_id,
+                "segments": {
+                    key: value.isoformat()
+                    for key, value in asdict(segments).items()
+                },
+                "metrics": metrics,
+                "backtest": {
+                    "grossReturn": backtest["grossReturnBeforeFees"],
+                    "netReturn": backtest["netReturn"],
+                    "maxDrawdown": backtest["maxDrawdown"],
+                    "closedTrades": backtest["closedTrades"],
+                },
+                "robustness": robustness,
+                "windowChecks": window_checks,
+                "passed": passed,
+            }
+        )
+    joint_passed_windows = sum(bool(item["passed"]) for item in results)
+    required_window_count = 8
+    required_joint_passed_windows = 6
+    report = {
+        "modelId": spec.model_id,
+        "windowContract": {
+            "trainMonths": 24,
+            "validMonths": 6,
+            "testMonths": 6,
+            "stepMonths": 3,
+        },
+        "windows": results,
+        "windowCount": len(results),
+        "jointPassedWindows": joint_passed_windows,
+        "stabilityGate": {
+            "version": gate_version,
+            "requiredWindowCount": required_window_count,
+            "requiredJointPassedWindows": required_joint_passed_windows,
+            "maxDrawdownLimit": 0.20,
+            "checks": {
+                "windowCount": len(results) >= required_window_count,
+                "jointPassedWindows": (
+                    joint_passed_windows >= required_joint_passed_windows
+                ),
+            },
+        },
+        "decision": (
+            "PASS"
+            if len(results) >= required_window_count
+            and joint_passed_windows >= required_joint_passed_windows
+            else "FAIL"
+        ),
+    }
+    report_path.write_text(
+        json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8"
+    )
+    return report
+
+
+def _backtest_robustness(
+    directory: Path,
+    backtest: dict[str, object],
+    *,
+    period_start: date | None = None,
+    period_end: date | None = None,
+) -> dict[str, object]:
+    trades = pd.read_parquet(directory / "trades.parquet")
+    rejects = pd.read_parquet(directory / "rejects.parquet")
+    monthly = list(backtest.get("monthlyPerformance") or [])
+    if period_start is not None and period_end is not None:
+        first_month = pd.Period(period_start, freq="M")
+        last_month = pd.Period(period_end, freq="M")
+        monthly = [
+            row
+            for row in monthly
+            if first_month <= pd.Period(str(row["month"]), freq="M") <= last_month
+        ]
+    if trades.empty:
+        return {
+            "closedTrades": 0,
+            "sampleStatus": "WARMUP",
+            "eligibleForCapitalExpansion": False,
+        }
+    gross = pd.to_numeric(trades["grossPnl"], errors="coerce").fillna(0.0)
+    total = float(gross.sum())
+    instrument_profit = gross.groupby(trades["instrument"].astype(str)).sum()
+    positive_month_profit = [
+        float(row["grossProfit"])
+        for row in monthly
+        if float(row["grossProfit"]) > 0
+    ]
+    largest_trade_share = float(gross.max() / total) if total > 0 else None
+    largest_instrument_share = (
+        float(instrument_profit.max() / total) if total > 0 else None
+    )
+    largest_month_share = (
+        max(positive_month_profit) / total
+        if total > 0 and positive_month_profit
+        else None
+    )
+    without_largest_three = float(total - gross.nlargest(3).sum())
+    closed_trades = len(trades)
+    positive_months = sum(
+        float(row.get("grossProfit") or 0.0) > 0 for row in monthly
+    )
+    recent_three_all_negative = (
+        len(monthly) >= 3
+        and all(float(row.get("grossProfit") or 0.0) < 0 for row in monthly[-3:])
+    )
+    model_ranks = pd.to_numeric(trades.get("modelRank"), errors="coerce")
+    executable_ranks = pd.to_numeric(
+        trades.get("entryExecutableRank"), errors="coerce"
+    )
+    rank_displacement = (model_ranks - executable_ranks).dropna()
+    rejection_counts = (
+        rejects["reason"].astype(str).value_counts().to_dict()
+        if not rejects.empty and "reason" in rejects
+        else {}
+    )
+    confidence_intervals = _bootstrap_profit_intervals(
+        trades, float(backtest["initialCash"])
+    )
+    concentration_passed = (
+        total > 0
+        and (largest_trade_share or 0.0) <= 0.30
+        and (largest_instrument_share or 0.0) <= 0.30
+        and (largest_month_share or 0.0) <= 0.50
+        and without_largest_three > 0
+    )
+    drawdown = abs(float(backtest["maxDrawdown"]))
+    sample_status = (
+        "READY"
+        if closed_trades >= 100
+        and len(monthly) >= 12
+        and positive_months >= 6
+        and not recent_three_all_negative
+        else "WARMUP"
+    )
+    return {
+        "closedTrades": closed_trades,
+        "observedMonths": len(monthly),
+        "positiveMonths": positive_months,
+        "recentThreeMonthsAllNegative": recent_three_all_negative,
+        "sampleStatus": sample_status,
+        "sampleThresholds": {
+            "minimumClosedTrades": 100,
+            "minimumObservedMonths": 12,
+            "minimumPositiveMonths": 6,
+            "recentThreeMonthsCannotAllBeNegative": True,
+        },
+        "largestTradeProfitShare": largest_trade_share,
+        "largestInstrumentProfitShare": largest_instrument_share,
+        "largestMonthProfitShare": largest_month_share,
+        "profitWithoutLargestThreeTrades": without_largest_three,
+        "concentrationPassed": concentration_passed,
+        "averageModelToExecutableRankDisplacement": (
+            float(rank_displacement.mean()) if not rank_displacement.empty else 0.0
+        ),
+        "maxModelToExecutableRankDisplacement": (
+            int(rank_displacement.max()) if not rank_displacement.empty else 0
+        ),
+        "rejectionCounts": rejection_counts,
+        "confidenceIntervals": confidence_intervals,
+        "riskBand": (
+            "NORMAL" if drawdown <= 0.20 else "REVIEW" if drawdown <= 0.30 else "RETRAIN"
+        ),
+        "eligibleForCapitalExpansion": (
+            sample_status == "READY"
+            and concentration_passed
+            and drawdown <= 0.20
+        ),
+    }
+
+
+def _bootstrap_profit_intervals(
+    trades: pd.DataFrame, initial_cash: float, samples: int = 1000
+) -> dict[str, object]:
+    gross = pd.to_numeric(trades["grossPnl"], errors="coerce").dropna().to_numpy()
+    if len(gross) == 0 or initial_cash <= 0:
+        return {"samples": 0, "tradeReturn95Pct": None, "monthlyBlockReturn95Pct": None}
+    rng = np.random.default_rng(20261117)
+    trade_totals = rng.choice(gross, size=(samples, len(gross)), replace=True).sum(axis=1)
+    months = pd.to_datetime(trades["sellDate"]).dt.to_period("M")
+    monthly = (
+        pd.Series(gross, index=months).groupby(level=0).sum().to_numpy(dtype="float64")
+    )
+    monthly_totals = rng.choice(
+        monthly, size=(samples, len(monthly)), replace=True
+    ).sum(axis=1)
+    return {
+        "samples": samples,
+        "randomSeed": 20261117,
+        "tradeReturn95Pct": [
+            float(value / initial_cash)
+            for value in np.quantile(trade_totals, [0.025, 0.975])
+        ],
+        "monthlyBlockReturn95Pct": [
+            float(value / initial_cash)
+            for value in np.quantile(monthly_totals, [0.025, 0.975])
+        ],
     }
 
 
@@ -616,7 +947,12 @@ def complete_model_artifacts_valid(
     return backtest_artifact_valid(
         backtest_directory(config.backtest_dir, backtest_id),
         initial_cash=config.backtest_capital,
+        retain_rank_limit=config.retain_rank_limit,
+        fallback_retain_rank_limit=config.fallback_retain_rank_limit,
+        rank_grace_days=config.rank_grace_days,
         max_holding_days=config.trading_max_holding_days,
+        slippage_bps=10.0,
+        order_fee=config.trading_order_fee,
     )
 
 
@@ -630,20 +966,26 @@ def build_backtest_id(
     spec: ModelSpec,
     model_dir: Path,
     *,
-    exit_fallback_position: int = 20,
+    fallback_retain_rank_limit: int = 20,
     rank_grace_days: int = 1,
+    slippage_bps: float = 10.0,
+    order_fee: float | None = None,
 ) -> str:
     """根据模型制品和完整回测参数生成稳定、可复用的实验 ID。"""
     artifact_hash = hashlib.sha256((model_dir / "model.pkl").read_bytes()).hexdigest()
     contract = {
         "modelId": spec.model_id,
         "modelArtifactHash": artifact_hash,
-        "exitPosition": config.exit_position,
-        "exitFallbackPosition": exit_fallback_position,
+        "retainRankLimit": config.retain_rank_limit,
+        "fallbackRetainRankLimit": fallback_retain_rank_limit,
         "rankGraceDays": rank_grace_days,
         "maxHoldingDays": config.trading_max_holding_days,
         "initialCash": config.backtest_capital,
         "orderFee": config.trading_order_fee,
+        "effectiveOrderFee": (
+            config.trading_order_fee if order_fee is None else order_fee
+        ),
+        "slippageBps": slippage_bps,
         "allowedPrefixes": config.trading_allowed_prefixes,
         "timeContract": TRADING_TIME_CONTRACT,
     }
@@ -672,8 +1014,10 @@ def _write_backtest_metadata(
         "modelArtifactHash": artifact_hash,
         "datasetId": spec.dataset_id,
         "strategy": {
-            "exitPosition": result["config"]["exit_position"],
-            "exitFallbackPosition": result["config"].get("exit_fallback_position", 20),
+            "retainRankLimit": result["config"]["retain_rank_limit"],
+            "fallbackRetainRankLimit": result["config"].get(
+                "fallback_retain_rank_limit", 20
+            ),
             "rankGraceDays": result["config"].get("rank_grace_days", 1),
             "maxHoldingDays": result["config"]["max_holding_days"],
         },
@@ -735,6 +1079,7 @@ def _write_model_manifest(
         "datasetId": spec.dataset_id,
         "algorithm": spec.algorithm,
         "algorithmParameters": spec.algorithm_parameters,
+        "trainingObjective": spec.training_objective,
         "labelContract": spec.label_description,
         "trainSegments": {
             "trainStart": str(segments.train_start),
@@ -776,44 +1121,24 @@ def _existing_prediction_summary(
         "model": metrics["model"],
         "featureSet": metrics["featureSet"],
         "predictionDate": prediction_date.isoformat(),
-        "universeRows": len(frame),
+        "executionDate": str(frame.iloc[0]["execution_date"]),
+        "rankingContractVersion": str(
+            frame.iloc[0]["ranking_contract_version"]
+        ),
+        "universeRows": len(expected_instruments),
+        "eligibleRows": len(frame),
         "rankingRows": len(frame),
         "path": str(path),
-        "topCandidates": [
+        "leadingRanks": [
             {
                 "instrument": str(row.instrument),
-                "rank": int(row.rank),
+                "modelRank": int(row.model_rank),
+                "stableRank": int(row.stable_rank),
                 "score": float(row.score),
             }
             for row in frame.head(5).itertuples(index=False)
         ],
     }
-
-
-def _tradable_pool(
-    store: ParquetMarketStore,
-    codes: list[str],
-    prediction_date: date,
-    config: AppConfig,
-) -> set[str]:
-    """按预测日已落库的日线事实构建可买池，模型只对该池打分排名。"""
-    day = pd.Timestamp(prediction_date)
-    pool: set[str] = set()
-    for code in codes:
-        try:
-            flags = tradable_days(
-                store.read_daily_history(code),
-                code,
-                config.trading_min_price,
-                config.trading_max_price,
-                config.trading_limit_down_lookback_days,
-                config.trading_max_recent_limit_downs,
-            )
-        except (OSError, ValueError, KeyError):
-            continue
-        if bool(flags.get(day, False)):
-            pool.add(normalize_instrument(code))
-    return pool
 
 
 def _assert_task_success(
@@ -831,4 +1156,4 @@ def _assert_task_success(
     )
 
 
-# AI_GENERATE_END ----
+# AI_GENERATE_END- ------------

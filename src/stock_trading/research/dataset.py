@@ -1,4 +1,4 @@
-# AI_GENERATE_START-------------- ----------------------------------------
+# AI_GENERATE_START---------------- ----------------------------------------
 from __future__ import annotations
 
 import logging
@@ -16,6 +16,8 @@ from qlib.data.dataset.processor import Processor
 from stock_trading.market.domain import normalize_instrument, trade_dates
 from stock_trading.market.storage import ParquetMarketStore
 from stock_trading.market.transform import (
+    MINUTE1_FEATURE_FIELDS,
+    MINUTE1_MORNING_FEATURE_CONTRACT,
     MINUTE5_FEATURE_FIELDS,
     require_window_contract,
 )
@@ -123,6 +125,37 @@ class Minute5CrossSectionalNormalizer(Processor):
         return frame
 
 
+class Minute1MorningCrossSectionalNormalizer(Minute5CrossSectionalNormalizer):
+    """按交易日稳健标准化上午分钟路径字段。"""
+
+    _FIELDS = frozenset(field.upper() for field in MINUTE1_FEATURE_FIELDS)
+
+
+class Minute1MorningPathAlpha158(Alpha158):
+    """D-1 日线和基础指标叠加 D 日上午分钟路径。"""
+
+    def __init__(self, *args, **kwargs):
+        infer_processors = list(kwargs.pop("infer_processors", ()))
+        infer_processors.append(Minute1MorningCrossSectionalNormalizer())
+        super().__init__(*args, infer_processors=infer_processors, **kwargs)
+
+    def get_feature_config(self):
+        fields, names = Alpha158DL.get_feature_config(
+            {
+                "kbar": {},
+                "price": {
+                    "windows": [0],
+                    "feature": ["OPEN", "HIGH", "LOW", "VWAP"],
+                },
+                "rolling": {},
+            }
+        )
+        extra_fields = BASIC_FEATURE_FIELDS + MINUTE1_FEATURE_FIELDS
+        fields.extend(f"${field}" for field in extra_fields)
+        names.extend(field.upper() for field in extra_fields)
+        return fields, names
+
+
 def build_labels(
     observation: pd.DataFrame,
     calendar: pd.DatetimeIndex,
@@ -134,8 +167,49 @@ def build_labels(
     if spec.data_level == "L1":
         return _daily_vwap_labels(observation, calendar)
     if spec.data_level == "L2":
-        return _daily_vwap_labels(observation, calendar)
+        return _minute5_window_labels(observation, calendar)
+    if spec.data_level == "L3":
+        return _minute1_morning_labels(observation, calendar)
     raise ValueError(f"当前阶段不支持的数据等级：{spec.data_level}")
+
+
+def _minute1_morning_labels(
+    observation: pd.DataFrame, calendar: pd.DatetimeIndex
+) -> pd.Series:
+    required = {
+        "minute1_complete",
+        "buy_vwap",
+        "pm_sell_vwap",
+        "buy_complete",
+        "pm_sell_complete",
+        "buy_locked",
+        "pm_sell_locked",
+    }
+    if not required.issubset(observation.columns):
+        raise ValueError("L3 标签缺少上午特征、下午买入或次日下午卖出窗口")
+    morning_complete = observation["minute1_complete"].reindex(calendar).fillna(False)
+    buy_complete = observation["buy_complete"].reindex(calendar).fillna(False)
+    sell_complete = (
+        observation["pm_sell_complete"].reindex(calendar).shift(-1).fillna(False)
+    )
+    buy_locked = observation["buy_locked"].reindex(calendar).fillna(True)
+    sell_locked = observation["pm_sell_locked"].reindex(calendar).shift(-1).fillna(True)
+    buy_vwap = pd.to_numeric(
+        observation["buy_vwap"], errors="coerce"
+    ).reindex(calendar)
+    sell_vwap = pd.to_numeric(
+        observation["pm_sell_vwap"], errors="coerce"
+    ).reindex(calendar).shift(-1)
+    labels = (sell_vwap / buy_vwap - 1.0).where(
+        morning_complete.astype(bool)
+        & buy_complete.astype(bool)
+        & sell_complete.astype(bool)
+        & ~buy_locked.astype(bool)
+        & ~sell_locked.astype(bool)
+        & buy_vwap.gt(0)
+        & sell_vwap.gt(0)
+    )
+    return labels.astype("float32").rename("label")
 
 
 def _daily_vwap_labels(
@@ -261,6 +335,12 @@ MINUTE5_QLIB_FIELDS = (
     + MINUTE5_FEATURE_FIELDS
     + ("label", "label_h1", "label_h2", "label_h3")
 )
+MINUTE1_MORNING_QLIB_FIELDS = (
+    QLIB_BASE_FIELDS
+    + BASIC_FEATURE_FIELDS
+    + MINUTE1_FEATURE_FIELDS
+    + ("label",)
+)
 
 LABEL_FIELDS = ("label", "label_h1", "label_h2", "label_h3")
 
@@ -295,6 +375,7 @@ class QlibBinaryStore:
         self._qlib_fields = {
             "daily": DAILY_QLIB_FIELDS,
             "minute5": MINUTE5_QLIB_FIELDS,
+            "minute1_morning": MINUTE1_MORNING_QLIB_FIELDS,
         }[self._feature_frequency]
         self._expected_contract = expected_qlib_contract(spec)
         self._basic_by_code: dict[str, pd.DataFrame] = {}
@@ -551,9 +632,14 @@ class QlibBinaryStore:
     def _adjusted_daily(
         self, code: str, start_date: date, end_date: date
     ) -> pd.DataFrame:
+        history_start = (
+            start_date - timedelta(days=31)
+            if self._feature_frequency == "minute1_morning"
+            else start_date
+        )
         daily = self._market_store.read_daily_history(code).set_index("trade_date")
         daily = daily[
-            (daily.index.date >= start_date)
+            (daily.index.date >= history_start)
             & (daily.index.date <= end_date)
             & daily["tradestatus"].astype(str).eq("1")
             & ~daily["is_st"].astype(str).eq("1")
@@ -562,6 +648,66 @@ class QlibBinaryStore:
         adjusted = self._same_day_daily_features(daily, factors)
         if self._feature_frequency == "daily":
             return self._attach_basic_features(code, adjusted)
+
+        if self._feature_frequency == "minute1_morning":
+            morning = self._market_store.read_minute1_morning_summaries(code)
+            if morning.empty:
+                return pd.DataFrame(columns=MINUTE1_MORNING_QLIB_FIELDS)
+            morning = morning.set_index("trade_date")
+            morning = morning[
+                morning["minute1_complete"].fillna(False).astype(bool)
+                & morning["feature_contract"].eq(
+                    MINUTE1_MORNING_FEATURE_CONTRACT
+                )
+            ]
+            morning = morning[
+                (morning.index.date >= start_date)
+                & (morning.index.date <= end_date)
+            ]
+            feature_calendar = _official_calendar(history_start, end_date)
+            lagged = adjusted.reindex(feature_calendar).shift(1).reindex(morning.index)
+            for field in MINUTE1_FEATURE_FIELDS:
+                lagged[field] = pd.to_numeric(morning[field], errors="coerce")
+            lagged["minute1_complete"] = True
+
+            windows_frame = self._market_store.read_minute_summaries(
+                code, start_date, end_date
+            )
+            if windows_frame.empty:
+                windows = pd.DataFrame(
+                    index=morning.index,
+                    columns=(
+                        "buy_complete", "pm_sell_complete", "buy_vwap",
+                        "pm_sell_vwap", "buy_low", "pm_sell_high",
+                    ),
+                )
+            else:
+                windows = windows_frame.set_index("trade_date")
+                require_window_contract(windows)
+            aligned_windows = windows.reindex(morning.index)
+            raw_daily = daily.reindex(morning.index)
+            current_factor = self._adjustment_factor(
+                factors, morning.index, code
+            )
+            lagged["buy_complete"] = aligned_windows.get(
+                "buy_complete", pd.Series(False, index=morning.index)
+            ).fillna(False).astype(bool)
+            lagged["pm_sell_complete"] = aligned_windows.get(
+                "pm_sell_complete", pd.Series(False, index=morning.index)
+            ).fillna(False).astype(bool)
+            lagged["buy_vwap"] = pd.to_numeric(
+                aligned_windows["buy_vwap"], errors="coerce"
+            ) * current_factor
+            lagged["pm_sell_vwap"] = pd.to_numeric(
+                aligned_windows["pm_sell_vwap"], errors="coerce"
+            ) * current_factor
+            lagged["buy_locked"] = _window_locked(
+                code, raw_daily, aligned_windows["buy_low"], 1
+            )
+            lagged["pm_sell_locked"] = _window_locked(
+                code, raw_daily, aligned_windows["pm_sell_high"], -1
+            )
+            return self._attach_basic_features(code, lagged, lag_days=1)
 
         if self._feature_frequency == "minute5":
             source = self._market_store.read_minute_summaries(
@@ -620,8 +766,13 @@ class QlibBinaryStore:
         start_date: date,
         end_date: date,
     ) -> None:
+        effective_start = (
+            start_date - timedelta(days=31)
+            if self._feature_frequency == "minute1_morning"
+            else start_date
+        )
         frame = self._market_store.read_basic_panel(
-            start_date, end_date, set(codes)
+            effective_start, end_date, set(codes)
         )
         if frame.empty:
             raise ValueError("L1 basic 数据为空，无法准备模型特征")
@@ -631,14 +782,25 @@ class QlibBinaryStore:
         }
 
     def _attach_basic_features(
-        self, code: str, adjusted: pd.DataFrame
+        self, code: str, adjusted: pd.DataFrame, lag_days: int = 0
     ) -> pd.DataFrame:
+        if adjusted.empty:
+            for field in BASIC_FEATURE_FIELDS:
+                adjusted[field] = np.nan
+            return adjusted
         basic = self._basic_by_code.get(code)
         if basic is None:
             for field in BASIC_FEATURE_FIELDS:
                 adjusted[field] = np.nan
             return adjusted
-        aligned = basic.reindex(adjusted.index)
+        if lag_days:
+            calendar = _official_calendar(
+                min(basic.index.min().date(), adjusted.index.min().date()),
+                max(basic.index.max().date(), adjusted.index.max().date()),
+            )
+            aligned = basic.reindex(calendar).shift(lag_days).reindex(adjusted.index)
+        else:
+            aligned = basic.reindex(adjusted.index)
         adjusted["turnover_rate"] = pd.to_numeric(
             aligned["turnover_rate"], errors="coerce"
         )
@@ -757,6 +919,16 @@ class QlibBinaryStore:
                                 temporary, instrument, field, label_values.iloc[-1:]
                             )
                         else:
+                            if (
+                                self._spec.data_level == "L3"
+                                and len(existing_calendar)
+                            ):
+                                self._overwrite_last_field(
+                                    temporary,
+                                    instrument,
+                                    field,
+                                    label_values.reindex(existing_calendar[-1:]),
+                                )
                             self._append_field(
                                 temporary, instrument, field, label_values.reindex(new_calendar)
                             )
@@ -914,4 +1086,4 @@ class QlibBinaryStore:
             raise
         shutil.rmtree(backup, ignore_errors=True)
 
-# AI_GENERATE_END--------------- ----------------------------------------
+# AI_GENERATE_END----------------- ----------------------------------------

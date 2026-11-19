@@ -1,4 +1,4 @@
-# AI_GENERATE_START---- -------------------------
+# AI_GENERATE_START------- -------------------------
 from __future__ import annotations
 
 import json
@@ -11,7 +11,11 @@ from uuid import uuid4
 import pandas as pd
 
 from stock_trading.config import TRADING_TIME_CONTRACT
-from stock_trading.research.config import ModelSpec, expected_label_contract
+from stock_trading.research.config import (
+    ModelSpec,
+    RANKING_CONTRACT_VERSION,
+    expected_label_contract,
+)
 from stock_trading.market.domain import shift_trade_date
 
 _REQUIRED_FILES = (
@@ -64,6 +68,9 @@ def load_valid_prediction_artifact(
         contract_valid = (
             frame["execution_date"].eq(execution_date).all()
             and frame["contract_version"].eq(TRADING_TIME_CONTRACT).all()
+            and frame["ranking_contract_version"]
+            .eq(RANKING_CONTRACT_VERSION)
+            .all()
             and generated.notna().all()
             and generated.nunique() == 1
             and generated.ge(earliest).all()
@@ -74,12 +81,16 @@ def load_valid_prediction_artifact(
     valid = (
         not frame.empty
         and contract_valid
-        and {"datetime", "instrument", "rank", "score", "label"}.issubset(frame.columns)
+        and {
+            "datetime", "instrument", "model_rank", "stable_rank", "score", "label",
+            "ranking_contract_version",
+        }.issubset(frame.columns)
         and len(dates) == 1
         and dates[0] == prediction_date
         and frame["instrument"].is_unique
         and frame["score"].notna().all()
-        and frame["rank"].tolist() == list(range(1, len(frame) + 1))
+        and frame["model_rank"].nunique() == len(frame)
+        and frame["stable_rank"].tolist() == list(range(1, len(frame) + 1))
     )
     return frame if valid else None
 
@@ -106,7 +117,9 @@ def model_artifacts_valid(directory: Path, spec: ModelSpec) -> bool:
         metrics = json.loads((directory / "metrics.json").read_text(encoding="utf-8"))
         predictions = pd.read_parquet(
             directory / "test_predictions.parquet",
-            columns=["datetime", "instrument", "score"],
+            columns=[
+                "datetime", "instrument", "score", "model_rank", "stable_rank"
+            ],
         )
         if not isinstance(metrics, dict):
             return False
@@ -115,11 +128,14 @@ def model_artifacts_valid(directory: Path, spec: ModelSpec) -> bool:
     return (
         not predictions.empty
         and predictions["score"].notna().any()
+        and predictions[["model_rank", "stable_rank"]].notna().all().all()
         and metrics.get("timeContractVersion") == TRADING_TIME_CONTRACT
         and metrics.get("labelContract") == expected_label_contract(spec)
         and metrics.get("modelId") == spec.model_id
         and metrics.get("strategyId") == spec.strategy.strategy_id
         and metrics.get("algorithm") == spec.algorithm
+        and metrics.get("trainingObjective", "regression")
+        == spec.training_objective
     )
 
 
@@ -133,4 +149,4 @@ def validate_model_artifacts(directory: Path, spec: ModelSpec) -> None:
         raise ValueError(f"训练模型无法反序列化: {directory / 'model.pkl'}") from error
 
 
-# AI_GENERATE_END---- -------------------------
+# AI_GENERATE_END------- -------------------------

@@ -1,4 +1,4 @@
-# AI_GENERATE_START-3--------- -------------------------------
+# AI_GENERATE_START--9-------------- -------------------------------
 from __future__ import annotations
 
 import json
@@ -13,9 +13,12 @@ import pandas as pd
 
 from stock_trading.config import AppConfig, TRADING_TIME_CONTRACT
 from stock_trading.market.domain import limit_price, limit_rate, recent_limit_down_count
-from stock_trading.market.domain import normalize_instrument, to_market_code, tradable_days
+from stock_trading.market.domain import normalize_instrument, to_market_code
 from stock_trading.market.storage import ParquetMarketStore
-from stock_trading.market.transform import require_window_contract
+from stock_trading.market.transform import (
+    MINUTE1_MORNING_FEATURE_CONTRACT,
+    require_window_contract,
+)
 from stock_trading.research.config import ModelSpec, trading_time_contract
 from stock_trading.utils.logging_utils import set_log_context, should_log_progress
 
@@ -23,7 +26,18 @@ from stock_trading.utils.logging_utils import set_log_context, should_log_progre
 LOGGER = logging.getLogger(__name__)
 
 # 同一批量实验中的策略只改变回测参数，不改变行情事实；按数据范围和可交易约束缓存只读行情。
-_MARKET_CACHE: dict[tuple[object, ...], tuple[dict[str, pd.DataFrame], dict[str, pd.Series], dict[str, pd.DataFrame]]] = {}
+_MARKET_CACHE: dict[
+    tuple[object, ...],
+    tuple[
+        dict[str, pd.DataFrame],
+        dict[str, pd.DataFrame],
+        dict[str, pd.DataFrame],
+    ],
+] = {}
+_BUY_REJECT_CACHES: dict[
+    tuple[object, ...],
+    dict[tuple[str, str, date, date], str | None],
+] = {}
 
 
 @dataclass(frozen=True)
@@ -37,8 +51,8 @@ class BacktestConfig:
     buy_slices: int = 1
     sell_slices: int = 1
     allowed_prefixes: tuple[str, ...] = ()
-    exit_position: int = 5
-    exit_fallback_position: int = 20
+    retain_rank_limit: int = 5
+    fallback_retain_rank_limit: int = 20
     rank_grace_days: int = 1
     max_holding_days: int = 5
     limit_down_lookback_days: int = 10
@@ -51,6 +65,12 @@ class BacktestConfig:
             raise ValueError("lot size and order slices must be positive")
         if self.max_holding_days <= 0:
             raise ValueError("max holding days must be positive")
+        if self.retain_rank_limit <= 0:
+            raise ValueError("retain rank limit must be positive")
+        if self.fallback_retain_rank_limit < self.retain_rank_limit:
+            raise ValueError(
+                "fallback retain rank limit must be greater than or equal to retain rank limit"
+            )
         if self.rank_grace_days < 0:
             raise ValueError("rank grace days must be non-negative")
         if self.limit_down_lookback_days <= 0 or self.max_recent_limit_downs < 0:
@@ -65,19 +85,20 @@ class Position:
     buy_price: float
     buy_notional: float
     buy_fees: float
-    candidate_rank: int
+    model_rank: int
+    executable_rank: int
     target_holding_days: int = 1
-    rank_grace_used: bool = False
+    rank_grace_days_used: int = 0
 
 
 class PortfolioBacktester:
-    """按上一交易日排名，下午买入并在下一交易日 09:30–11:30 卖出的 T+1 回测。"""
+    """按模型时间合同使用完整横截面排名模拟先卖后买。"""
 
     def __init__(
         self,
         market_store: ParquetMarketStore,
         calendar_path: Path,
-        topk_path: Path,
+        prediction_path: Path,
         config: BacktestConfig,
         model_spec: ModelSpec,
     ) -> None:
@@ -85,12 +106,16 @@ class PortfolioBacktester:
         self._calendar = pd.DatetimeIndex(
             pd.to_datetime(calendar_path.read_text(encoding="utf-8").splitlines())
         )
-        self._topk = (
-            pd.read_parquet(topk_path)
-            .dropna(subset=["score"])
-            .sort_values(["datetime", "score"], ascending=[True, False])
+        self._predictions = pd.read_parquet(prediction_path).dropna(
+            subset=["score", "model_rank", "stable_rank"]
         )
-        self._topk["datetime"] = pd.to_datetime(self._topk["datetime"])
+        self._predictions = self._predictions.sort_values(
+            ["datetime", "stable_rank", "instrument"],
+            ascending=[True, True, True],
+        )
+        self._predictions["datetime"] = pd.to_datetime(
+            self._predictions["datetime"]
+        )
         self._config = config
         self._model_spec = model_spec
         stocks = self._market_store.read_stock_basics()
@@ -100,11 +125,26 @@ class PortfolioBacktester:
             if pd.notna(row.out_date)
         }
         self._daily: dict[str, pd.DataFrame] = {}
-        self._tradable: dict[str, pd.Series] = {}
         self._windows: dict[str, pd.DataFrame] = {}
+        self._morning: dict[str, pd.DataFrame] = {}
+        reject_cache_key = (
+            str(self._market_store._root),
+            self._model_spec.data_level,
+            self._model_spec.strategy.price_benchmark,
+            self._config.allowed_prefixes,
+            self._config.min_price,
+            self._config.max_price,
+            self._config.limit_down_lookback_days,
+            self._config.max_recent_limit_downs,
+        )
+        self._buy_reject_cache = _BUY_REJECT_CACHES.setdefault(
+            reject_cache_key, {}
+        )
 
     def run(self, artifact_dir: Path) -> dict[str, object]:
-        codes = sorted(self._topk["instrument"].map(to_market_code).unique())
+        codes = sorted(
+            self._predictions["instrument"].map(to_market_code).unique()
+        )
         set_log_context(progress="0/-", target="回测行情")
         LOGGER.info("加载回测行情：股票数=%d", len(codes))
         self._load_market(codes)
@@ -129,32 +169,36 @@ class PortfolioBacktester:
         LOGGER.info("开始逐日模拟：交易日数=%d", total_dates)
         for index, timestamp in enumerate(simulation_dates, start=1):
             trade_date = timestamp.date()
-            prediction_timestamp = self._previous_calendar_day(timestamp)
-            candidates = ranked.get(prediction_timestamp)
+            prediction_timestamp = self._prediction_timestamp(timestamp)
+            candidates = (
+                ranked.get(prediction_timestamp)
+                if prediction_timestamp is not None
+                else None
+            )
             sold_instruments: set[str] = set()
             if position is not None and trade_date > position.buy_date:
                 holding_days = self._holding_trade_days(
                     position.buy_date, trade_date
                 )
-                executable = (
-                    self._executable_candidates(
+                fixed_horizon = (
+                    self._model_spec.strategy.holding_policy
+                    == "FIXED_NEXT_TRADING_DAY"
+                )
+                executable_rank = (
+                    self._position_executable_rank(
                         candidates,
+                        position.instrument,
                         prediction_timestamp.date(),
                         trade_date,
                         cash + position.buy_notional,
                         set(),
                     )
-                    if candidates is not None
+                    if (
+                        not fixed_horizon
+                        and candidates is not None
+                        and prediction_timestamp is not None
+                    )
                     else None
-                )
-                exit_position = (
-                    self._candidate_rank(executable, position.instrument)
-                    if executable is not None
-                    else None
-                )
-                fixed_horizon = (
-                    self._model_spec.strategy.holding_policy
-                    == "FIXED_NEXT_TRADING_DAY"
                 )
                 predicted_horizon_reached = (
                     self._model_spec.data_level == "L2"
@@ -164,22 +208,27 @@ class PortfolioBacktester:
                 max_holding_reached = fixed_horizon or predicted_horizon_reached or (
                     holding_days >= self._config.max_holding_days
                 )
-                if exit_position is not None and exit_position <= self._config.exit_position:
-                    position.rank_grace_used = False
+                if (
+                    executable_rank is not None
+                    and executable_rank <= self._config.retain_rank_limit
+                ):
+                    position.rank_grace_days_used = 0
                 if (
                     not max_holding_reached
-                    and exit_position is not None
+                    and executable_rank is not None
                     and (
-                        exit_position <= self._config.exit_position
+                        executable_rank <= self._config.retain_rank_limit
                         or (
-                            exit_position <= self._config.exit_fallback_position
+                            executable_rank
+                            <= self._config.fallback_retain_rank_limit
                             and self._config.rank_grace_days > 0
-                            and not position.rank_grace_used
+                            and position.rank_grace_days_used
+                            < self._config.rank_grace_days
                         )
                     )
                 ):
-                    if exit_position > self._config.exit_position:
-                        position.rank_grace_used = True
+                    if executable_rank > self._config.retain_rank_limit:
+                        position.rank_grace_days_used += 1
                     retained_days += 1
                 else:
                     sale, sell_reject_reason = self._try_sell(position, trade_date)
@@ -198,7 +247,7 @@ class PortfolioBacktester:
                         trade = _trade_record(
                             position,
                             sale,
-                            exit_position,
+                            executable_rank,
                             holding_days,
                             exit_reason,
                         )
@@ -281,72 +330,56 @@ class PortfolioBacktester:
     def _load_market(self, codes: list[str]) -> None:
         cache_key = (
             str(self._market_store._root),
-            tuple(codes),
             self._model_spec.data_level,
             self._calendar.min().date().isoformat(),
             self._calendar.max().date().isoformat(),
-            self._config.min_price,
-            self._config.max_price,
-            self._config.limit_down_lookback_days,
-            self._config.max_recent_limit_downs,
         )
         cached = _MARKET_CACHE.get(cache_key)
         if cached is not None:
-            self._daily, self._tradable, self._windows = cached
+            self._daily, self._windows, self._morning = cached
+        missing_codes = [code for code in codes if code not in self._daily]
+        if not missing_codes:
             LOGGER.info("复用回测行情缓存：股票数=%d", len(codes))
             return
-        total_codes = len(codes)
-        for index, code in enumerate(codes, start=1):
+        total_codes = len(missing_codes)
+        for index, code in enumerate(missing_codes, start=1):
             daily = self._market_store.read_daily_history(code).set_index("trade_date")
             volume = pd.to_numeric(daily["volume"], errors="coerce")
             amount = pd.to_numeric(daily["amount"], errors="coerce")
             daily["vwap"] = (amount / volume).where(volume > 0)
             self._daily[code] = daily
-            self._tradable[code] = tradable_days(
-                daily,
-                code,
-                self._config.min_price,
-                self._config.max_price,
-                self._config.limit_down_lookback_days,
-                self._config.max_recent_limit_downs,
-            )
-            if self._model_spec.data_level == "L2":
-                self._windows[code] = self._market_store.read_minute_summaries(
+            if self._model_spec.data_level in {"L2", "L3"}:
+                windows = self._market_store.read_minute_summaries(
                     code, self._calendar.min().date(), self._calendar.max().date()
-                ).set_index("trade_date")
-                require_window_contract(self._windows[code])
+                )
+                self._windows[code] = (
+                    windows.set_index("trade_date")
+                    if not windows.empty
+                    else pd.DataFrame()
+                )
+                if not windows.empty:
+                    require_window_contract(self._windows[code])
+            if self._model_spec.data_level == "L3":
+                morning = self._market_store.read_minute1_morning_summaries(code)
+                self._morning[code] = (
+                    morning.set_index("trade_date")
+                    if not morning.empty
+                    else pd.DataFrame()
+                )
             if should_log_progress(index, total_codes):
                 set_log_context(progress=f"{index}/{total_codes}", target=code)
                 LOGGER.info("回测行情加载完成")
-        _MARKET_CACHE[cache_key] = (self._daily, self._tradable, self._windows)
+        _MARKET_CACHE[cache_key] = (self._daily, self._windows, self._morning)
 
     def _tradable_rankings(self) -> dict[pd.Timestamp, pd.DataFrame]:
-        """先过滤预测日可交易池再按分数排序，排名序号即真实候选顺序。"""
-        frame = self._topk.assign(
-            instrument=self._topk["instrument"].map(normalize_instrument)
+        """保留完整平滑排名；权限、行情和资金过滤只在交易决策层执行。"""
+        frame = self._predictions.assign(
+            instrument=self._predictions["instrument"].map(normalize_instrument)
         )
-        if self._config.allowed_prefixes:
-            frame = frame[
-                frame["instrument"].str.startswith(self._config.allowed_prefixes)
-            ]
-        out_date = frame["instrument"].map(self._out_dates)
-        frame = frame[
-            ~(
-                out_date.notna()
-                & (
-                    pd.to_datetime(out_date)
-                    <= frame["datetime"] + pd.Timedelta(days=30)
-                )
-            )
-        ]
-        codes = frame["instrument"].map(to_market_code)
-        keep = pd.Series(False, index=frame.index)
-        for code, group in frame.groupby(codes, sort=False):
-            flags = self._tradable[code].reindex(group["datetime"]).fillna(False)
-            keep.loc[group.index] = flags.to_numpy(dtype=bool)
-        frame = frame[keep]
         return {
-            pd.Timestamp(day): group.sort_values("score", ascending=False)
+            pd.Timestamp(day): group.sort_values(
+                ["stable_rank", "instrument"], ascending=[True, True]
+            )
             .reset_index(drop=True)
             for day, group in frame.groupby("datetime", sort=True)
         }
@@ -362,9 +395,12 @@ class PortfolioBacktester:
         rejects: list[dict[str, object]] = []
         for rank, row in enumerate(candidates.itertuples(index=False), start=1):
             instrument = normalize_instrument(row.instrument)
+            model_rank = int(row.model_rank)
             if instrument in excluded_instruments:
                 rejects.append(
-                    _reject_record(buy_date, instrument, "SOLD_SAME_DAY", rank)
+                    _reject_record(
+                        buy_date, instrument, "SOLD_SAME_DAY", model_rank
+                    )
                 )
                 continue
             code = to_market_code(instrument)
@@ -372,7 +408,9 @@ class PortfolioBacktester:
                 instrument, code, prediction_date, buy_date
             )
             if reason is not None:
-                rejects.append(_reject_record(buy_date, instrument, reason, rank))
+                rejects.append(
+                    _reject_record(buy_date, instrument, reason, model_rank)
+                )
                 continue
             buy_price = self._buy_benchmark(code, buy_date) * (
                 1.0 + self._config.slippage_bps / 10_000.0
@@ -380,7 +418,9 @@ class PortfolioBacktester:
             quantity, fees = self._affordable_quantity(cash, buy_price)
             if quantity <= 0:
                 rejects.append(
-                    _reject_record(buy_date, instrument, "INSUFFICIENT_CASH", rank)
+                    _reject_record(
+                        buy_date, instrument, "INSUFFICIENT_CASH", model_rank
+                    )
                 )
                 continue
             notional = buy_price * quantity
@@ -391,7 +431,8 @@ class PortfolioBacktester:
                 buy_price=buy_price,
                 buy_notional=notional,
                 buy_fees=fees,
-                candidate_rank=rank,
+                model_rank=model_rank,
+                executable_rank=1,
                 target_holding_days=(
                     self._predicted_holding_days(row)
                     if self._model_spec.data_level == "L2"
@@ -401,31 +442,41 @@ class PortfolioBacktester:
             return (position, notional), rejects
         return None, rejects
 
-    def _executable_candidates(
+    def _position_executable_rank(
         self,
         candidates: pd.DataFrame,
+        position_instrument: str,
         prediction_date: date,
         buy_date: date,
         cash: float,
         excluded_instruments: set[str],
-    ) -> pd.DataFrame:
-        """按实际买入约束过滤后返回可执行排名，供持仓保留判断使用。"""
-        rows: list[dict[str, object]] = []
+    ) -> int | None:
+        """按实际约束顺序扫描到持仓，返回其可执行排名。"""
+        target = normalize_instrument(position_instrument)
+        executable_rank = 0
         for row in candidates.itertuples(index=False):
             instrument = normalize_instrument(row.instrument)
             if instrument in excluded_instruments:
+                if instrument == target:
+                    return None
                 continue
             code = to_market_code(instrument)
             if self._buy_reject_reason(instrument, code, prediction_date, buy_date):
+                if instrument == target:
+                    return None
                 continue
             buy_price = self._buy_benchmark(code, buy_date) * (
                 1.0 + self._config.slippage_bps / 10_000.0
             )
             quantity, _ = self._affordable_quantity(cash, buy_price)
             if quantity <= 0:
+                if instrument == target:
+                    return None
                 continue
-            rows.append({key: getattr(row, key) for key in row._fields})
-        return pd.DataFrame.from_records(rows, columns=list(candidates.columns))
+            executable_rank += 1
+            if instrument == target:
+                return executable_rank
+        return None
 
     @staticmethod
     def _predicted_holding_days(row: object) -> int:
@@ -436,17 +487,21 @@ class PortfolioBacktester:
         valid = [index for index, value in enumerate(values, start=1) if pd.notna(value)]
         return max(valid, key=lambda index: values[index - 1]) if valid else 1
 
-    @staticmethod
-    def _candidate_rank(
-        candidates: pd.DataFrame, instrument: str
-    ) -> int | None:
-        normalized = normalize_instrument(instrument)
-        for rank, row in enumerate(candidates.itertuples(index=False), start=1):
-            if normalize_instrument(row.instrument) == normalized:
-                return rank
-        return None
-
     def _buy_reject_reason(
+        self,
+        instrument: str,
+        code: str,
+        prediction_date: date,
+        buy_date: date,
+    ) -> str | None:
+        cache_key = (instrument, code, prediction_date, buy_date)
+        if cache_key not in self._buy_reject_cache:
+            self._buy_reject_cache[cache_key] = self._uncached_buy_reject_reason(
+                instrument, code, prediction_date, buy_date
+            )
+        return self._buy_reject_cache[cache_key]
+
+    def _uncached_buy_reject_reason(
         self,
         instrument: str,
         code: str,
@@ -456,11 +511,27 @@ class PortfolioBacktester:
         if self._config.allowed_prefixes and not any(
             instrument.startswith(prefix) for prefix in self._config.allowed_prefixes
         ):
-            return "NO_TRADING_PERMISSION"
+            return "PREFIX_NOT_ALLOWED"
         out_date = self._out_dates.get(instrument)
         if out_date is not None and out_date <= buy_date + timedelta(days=30):
             return "DELISTING_SOON"
-        prediction = self._daily_row(code, prediction_date)
+        decision_daily_date = prediction_date
+        reference_price: float | None = None
+        if self._model_spec.data_level == "L3":
+            previous = self._previous_calendar_day(pd.Timestamp(buy_date))
+            if previous is None:
+                return "PREDICTION_DAY_DATA_MISSING"
+            decision_daily_date = previous.date()
+            morning = self._window_row(self._morning[code], buy_date)
+            if (
+                morning is None
+                or not bool(morning["minute1_complete"])
+                or str(morning["feature_contract"])
+                != MINUTE1_MORNING_FEATURE_CONTRACT
+            ):
+                return "MORNING_WINDOW_INCOMPLETE"
+            reference_price = float(morning["close"])
+        prediction = self._daily_row(code, decision_daily_date)
         if prediction is None:
             return "PREDICTION_DAY_DATA_MISSING"
         if str(prediction["tradestatus"]) != "1":
@@ -470,17 +541,19 @@ class PortfolioBacktester:
         if recent_limit_down_count(
             self._daily[code],
             code,
-            prediction_date,
+            decision_daily_date,
             self._config.limit_down_lookback_days,
         ) > self._config.max_recent_limit_downs:
             return "RECENT_LIMIT_DOWNS"
-        if not self._config.min_price <= float(prediction["close"]) <= self._config.max_price:
+        if reference_price is None:
+            reference_price = float(prediction["close"])
+        if not self._config.min_price <= reference_price <= self._config.max_price:
             return "PRICE_OUT_OF_RANGE"
         buy_daily = self._daily_row(code, buy_date)
         if buy_daily is None:
             return "BUY_DAY_DATA_MISSING"
         if str(buy_daily["tradestatus"]) != "1":
-            return "BUY_DAY_SUSPENDED"
+            return "SUSPENDED"
         if self._model_spec.strategy.price_benchmark == "window-vwap":
             window = self._window_row(self._windows[code], buy_date)
             if window is None or not bool(window["buy_complete"]):
@@ -502,11 +575,12 @@ class PortfolioBacktester:
             return None, "SELL_DAY_SUSPENDED"
         if self._model_spec.strategy.price_benchmark == "window-vwap":
             window = self._window_row(self._windows[code], sell_date)
-            if window is None or not bool(window["sell_complete"]):
+            prefix = "pm_sell" if self._model_spec.data_level == "L3" else "sell"
+            if window is None or not bool(window[f"{prefix}_complete"]):
                 return None, "SELL_WINDOW_INCOMPLETE"
-            if _sell_locked_at_limit(code, daily, window):
+            if _sell_locked_at_limit(code, daily, window, f"{prefix}_high"):
                 return None, "LIMIT_DOWN_LOCKED"
-            benchmark = float(window["sell_vwap"])
+            benchmark = float(window[f"{prefix}_vwap"])
         else:
             benchmark = float(daily["vwap"])
             if not benchmark > 0:
@@ -571,6 +645,15 @@ class PortfolioBacktester:
         index = self._calendar.get_loc(timestamp)
         return self._calendar[index - 1] if index > 0 else None
 
+    def _prediction_timestamp(
+        self, execution_timestamp: pd.Timestamp
+    ) -> pd.Timestamp | None:
+        offset = self._model_spec.strategy.execution_date_offset
+        position = int(self._calendar.get_indexer([execution_timestamp])[0])
+        if position < 0 or position < offset:
+            return None
+        return self._calendar[position - offset]
+
     def _holding_trade_days(self, buy_date: date, trade_date: date) -> int:
         return int(
             (
@@ -626,6 +709,8 @@ class PortfolioBacktester:
             "timeContract": trading_time_contract(self._model_spec),
             "simulationType": "window-vwap-benchmark",
             "sameDayRebuyAllowed": False,
+            "rankingSource": "FULL_CROSS_SECTIONAL_RANK",
+            "candidateSelection": "SEQUENTIAL_EXECUTABLE_SCAN",
             "buyCandidateSelection": "EXECUTABLE_POOL_RANKED",
             "executionLimitations": (
                 "窗口VWAP基准，并非逐分钟成交回放；不模拟盘口排队、部分成交和撤单。"
@@ -717,18 +802,23 @@ def run_portfolio_backtest(
     artifact_dir: Path,
     initial_cash: Decimal | int | float,
     qlib_dir: Path | None = None,
-    exit_fallback_position: int = 20,
+    fallback_retain_rank_limit: int = 20,
     rank_grace_days: int = 1,
+    slippage_bps: float = 10.0,
+    order_fee: float | None = None,
 ) -> dict[str, object]:
     """使用统一交易配置执行一个资金档位的组合回测。"""
     backtest_config = BacktestConfig(
         initial_cash=float(initial_cash),
         min_price=config.trading_min_price,
         max_price=config.trading_max_price,
-        order_fee=config.trading_order_fee,
+        order_fee=(
+            config.trading_order_fee if order_fee is None else float(order_fee)
+        ),
+        slippage_bps=float(slippage_bps),
         allowed_prefixes=config.trading_allowed_prefixes,
-        exit_position=config.exit_position,
-        exit_fallback_position=exit_fallback_position,
+        retain_rank_limit=config.retain_rank_limit,
+        fallback_retain_rank_limit=fallback_retain_rank_limit,
         rank_grace_days=rank_grace_days,
         max_holding_days=config.trading_max_holding_days,
         limit_down_lookback_days=config.trading_limit_down_lookback_days,
@@ -748,15 +838,20 @@ def _buy_locked_at_limit(code: str, daily: pd.Series, window: pd.Series) -> bool
     return float(window["buy_low"]) >= upper_limit - 0.001
 
 
-def _sell_locked_at_limit(code: str, daily: pd.Series, window: pd.Series) -> bool:
+def _sell_locked_at_limit(
+    code: str,
+    daily: pd.Series,
+    window: pd.Series,
+    high_field: str = "sell_high",
+) -> bool:
     lower_limit = limit_price(float(daily["preclose"]), limit_rate(code, daily), -1)
-    return float(window["sell_high"]) <= lower_limit + 0.001
+    return float(window[high_field]) <= lower_limit + 0.001
 
 
 def _trade_record(
     position: Position,
     sale: dict[str, float],
-    exit_position: int | None,
+    executable_rank: int | None,
     holding_days: int,
     exit_reason: str,
 ) -> dict[str, object]:
@@ -764,8 +859,9 @@ def _trade_record(
     net_pnl = sale["netProceeds"] - position.buy_notional - position.buy_fees
     return {
         "instrument": position.instrument,
-        "candidateRank": position.candidate_rank,
-        "exitPosition": exit_position,
+        "modelRank": position.model_rank,
+        "entryExecutableRank": position.executable_rank,
+        "exitExecutableRank": executable_rank,
         "exitReason": exit_reason,
         "buyDate": position.buy_date.isoformat(),
         "sellDate": sale["sellDate"].isoformat(),
@@ -785,12 +881,12 @@ def _trade_record(
 
 
 def _reject_record(
-    trade_date: date, instrument: str, reason: str, candidate_rank: int | None = None
+    trade_date: date, instrument: str, reason: str, model_rank: int | None = None
 ) -> dict[str, object]:
     return {
         "tradeDate": trade_date.isoformat(),
         "instrument": instrument,
-        "candidateRank": candidate_rank,
+        "modelRank": model_rank,
         "reason": reason,
     }
 
@@ -805,8 +901,10 @@ def _position_record(position: Position | None) -> dict[str, object] | None:
         "buyPrice": position.buy_price,
         "buyNotional": position.buy_notional,
         "buyFees": position.buy_fees,
-        "candidateRank": position.candidate_rank,
+        "modelRank": position.model_rank,
+        "executableRank": position.executable_rank,
         "targetHoldingDays": position.target_holding_days,
+        "rankGraceDaysUsed": position.rank_grace_days_used,
     }
 
 
@@ -857,8 +955,12 @@ def backtest_artifact_valid(
     directory: Path,
     *,
     initial_cash: float | None = None,
-    exit_position: int | None = None,
+    retain_rank_limit: int | None = None,
+    fallback_retain_rank_limit: int | None = None,
+    rank_grace_days: int | None = None,
     max_holding_days: int | None = None,
+    slippage_bps: float | None = None,
+    order_fee: float | None = None,
     limit_down_lookback_days: int | None = None,
     max_recent_limit_downs: int | None = None,
 ) -> bool:
@@ -886,6 +988,8 @@ def backtest_artifact_valid(
         "monthlyPerformance",
         "monthlyReturnStability",
         "sameDayRebuyAllowed",
+        "rankingSource",
+        "candidateSelection",
         "buyCandidateSelection",
     }
     required_equity = {"realizedGrossEquity", "realizedNetEquity"}
@@ -894,6 +998,8 @@ def backtest_artifact_valid(
         summary.get("timeContractVersion") != TRADING_TIME_CONTRACT
         or summary.get("simulationType") != "window-vwap-benchmark"
         or summary.get("sameDayRebuyAllowed") is not False
+        or summary.get("rankingSource") != "FULL_CROSS_SECTIONAL_RANK"
+        or summary.get("candidateSelection") != "SEQUENTIAL_EXECUTABLE_SCAN"
         or summary.get("buyCandidateSelection")
         != "EXECUTABLE_POOL_RANKED"
         or not required_summary.issubset(summary)
@@ -906,7 +1012,21 @@ def backtest_artifact_valid(
         initial_cash
     ):
         return False
-    if exit_position is not None and int(config.get("exit_position", 0)) != exit_position:
+    if (
+        retain_rank_limit is not None
+        and int(config.get("retain_rank_limit", 0)) != retain_rank_limit
+    ):
+        return False
+    if (
+        fallback_retain_rank_limit is not None
+        and int(config.get("fallback_retain_rank_limit", 0))
+        != fallback_retain_rank_limit
+    ):
+        return False
+    if (
+        rank_grace_days is not None
+        and int(config.get("rank_grace_days", -1)) != rank_grace_days
+    ):
         return False
     if (
         max_holding_days is not None
@@ -925,6 +1045,16 @@ def backtest_artifact_valid(
         != max_recent_limit_downs
     ):
         return False
+    if (
+        slippage_bps is not None
+        and float(config.get("slippage_bps", -1.0)) != float(slippage_bps)
+    ):
+        return False
+    if (
+        order_fee is not None
+        and float(config.get("order_fee", -1.0)) != float(order_fee)
+    ):
+        return False
     return True
 
 
@@ -932,4 +1062,4 @@ def read_backtest_summary(directory: Path) -> dict[str, object]:
     """读取模型回测摘要。"""
     return json.loads((directory / "summary.json").read_text(encoding="utf-8"))
 
-# AI_GENERATE_END-3--------- -------------------------------
+# AI_GENERATE_END--9-------------- -------------------------------

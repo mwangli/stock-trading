@@ -1,4 +1,4 @@
-# AI_GENERATE_START -------------
+# AI_GENERATE_START --------------
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass
@@ -184,6 +184,9 @@ class MinuteBar:
     volume: Decimal
     amount: Decimal
     interval_minutes: int = 5
+    average_price: Decimal | None = None
+    preclose: Decimal | None = None
+    source_contract: str | None = None
 
     @classmethod
     def from_baostock(cls, row: dict[str, str]) -> "MinuteBar":
@@ -214,6 +217,13 @@ class MinuteBar:
         record["bar_end"] = self.bar_end.isoformat()
         for field in ("open", "high", "low", "close", "volume", "amount"):
             record[field] = float(record[field])
+        for field in ("average_price", "preclose"):
+            if record[field] is None:
+                record.pop(field)
+            else:
+                record[field] = float(record[field])
+        if record["source_contract"] is None:
+            record.pop("source_contract")
         return record
 
 
@@ -238,4 +248,4 @@ def _market_category(code: str) -> str:
     if code.startswith("bj."):
         return "北交所"
     return ""
-# AI_GENERATE_END -------------
+# AI_GENERATE_END --------------

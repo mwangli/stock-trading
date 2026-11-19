@@ -1,4 +1,4 @@
-# AI_GENERATE_START-------- -------------------------
+# AI_GENERATE_START------------- -------------------------
 from __future__ import annotations
 
 import hashlib
@@ -23,9 +23,19 @@ from stock_trading.utils.logging_utils import set_log_context, should_log_progre
 LOGGER = logging.getLogger(__name__)
 REMOTE_DATA_ROOT = "stock-trading/data"
 SERVER_ENV_NAMES = ("SERVER_IP", "SERVER_USER", "SERVER_PASS")
-SYNC_SCOPES = ("market", "prepared", "model", "backtest", "state")
+ARCHIVE_CACHE_DIRECTORY = ".sync-cache"
+ARCHIVE_CACHE_KEEP = 2
+SYNC_SCOPES = ("market", "research", "prepared", "model", "backtest", "state")
+DEFAULT_PULL_SCOPES = ("market", "prepared", "model", "backtest", "state")
+DEFAULT_PUSH_SCOPES = ("market", "prepared", "model")
 DIRECTORY_SCOPES = {
     "market": ("market",),
+    "research": (
+        "market/raw/daily",
+        "market/derived/basic",
+        "market/derived/factor",
+        "market/derived/minute5_summary",
+    ),
     "prepared": ("models/prepared",),
     "model": ("models/trained", "models/backtests"),
     "backtest": ("models/backtests",),
@@ -103,13 +113,16 @@ def sync_data(
     local_data_root = config.market_dir.parent
     direction = "pull" if pull else "push"
     scopes = (scope,) if scope is not None else (
-        SYNC_SCOPES if pull else SYNC_SCOPES[:3] + (("state",) if force else ())
+        DEFAULT_PULL_SCOPES
+        if pull
+        else DEFAULT_PUSH_SCOPES + (("state",) if force else ())
     )
     operations: list[dict[str, object]] = []
     errors: dict[str, str] = {}
     total_scopes = len(scopes)
     scope_names = {
         "market": "market",
+        "research": "research",
         "prepared": "prepared",
         "model": "model",
         "backtest": "backtest",
@@ -164,11 +177,22 @@ def _pull_scope(
         return _pull_state(config, server, password)
     local_data_root = config.market_dir.parent
     files = 0
+    reused_archives = 0
+    reused_downloads = 0
     for directory in DIRECTORY_SCOPES[scope]:
         LOGGER.info("%s 数据正在拉取：目录=%s", scope, directory)
-        files += _pull_directory_atomic(local_data_root, directory, server, password)
+        detail = _pull_directory_atomic(
+            local_data_root, directory, server, password
+        )
+        files += int(detail["files"])
+        reused_archives += int(bool(detail["remoteArchiveReused"]))
+        reused_downloads += int(bool(detail["localArchiveReused"]))
         LOGGER.info("%s 数据拉取完成：目录=%s", scope, directory)
-    return {"files": files}
+    return {
+        "files": files,
+        "reusedArchives": reused_archives,
+        "reusedDownloads": reused_downloads,
+    }
 
 
 def _push_scope(
@@ -188,6 +212,8 @@ def _push_scope(
     local_data_root = config.market_dir.parent
     files = 0
     backups: list[str] = []
+    reused_archives = 0
+    reused_transfers = 0
     for directory in DIRECTORY_SCOPES[scope]:
         source = local_data_root / directory
         if not source.is_dir():
@@ -195,10 +221,17 @@ def _push_scope(
         LOGGER.info("%s 数据正在推送：目录=%s", scope, directory)
         detail = _push_directory_archive(local_data_root, directory, server, password)
         files += int(detail["files"])
+        reused_archives += int(bool(detail["localArchiveReused"]))
+        reused_transfers += int(bool(detail["remoteArchiveReused"]))
         if detail["backup"]:
             backups.append(str(detail["backup"]))
         LOGGER.info("%s 数据推送完成：目录=%s；文件数=%d", scope, directory, files)
-    return {"files": files, "backups": backups}
+    return {
+        "files": files,
+        "backups": backups,
+        "reusedArchives": reused_archives,
+        "reusedTransfers": reused_transfers,
+    }
 
 
 def _pull_directory_atomic(
@@ -206,28 +239,120 @@ def _pull_directory_atomic(
     directory: str,
     server: str,
     password: str,
-) -> int:
+) -> dict[str, object]:
     transfer_id = uuid4().hex
     directory_key = directory.replace("/", "-")
     temporary_root = local_data_root / f".{directory_key}.sync-{transfer_id}"
     downloaded = temporary_root / Path(directory).name
     target = local_data_root / directory
     backup = local_data_root / f".{directory_key}.previous-{transfer_id}"
+    remote_parent = Path(REMOTE_DATA_ROOT, directory).parent.as_posix()
+    directory_name = Path(directory).name
     local_data_root.mkdir(parents=True, exist_ok=True)
     temporary_root.mkdir()
     try:
-        _run_command(
-            "scp",
+        remote = _run_command(
+            "ssh",
             *_ssh_options(),
-            "-r",
-            f"{server}:{REMOTE_DATA_ROOT}/{directory}",
-            str(temporary_root),
+            server,
+            (
+                "set -e; "
+                f"test -d '{REMOTE_DATA_ROOT}/{directory}'; "
+                f"cache_dir='{REMOTE_DATA_ROOT}/{ARCHIVE_CACHE_DIRECTORY}/{directory_key}'; "
+                "mkdir -p \"$cache_dir\"; "
+                f"version=$(find '{REMOTE_DATA_ROOT}/{directory}' -type f "
+                "-printf '%P\\t%s\\t%T@\\n' | LC_ALL=C sort | sha256sum | cut -d' ' -f1); "
+                "archive=\"$cache_dir/$version.tar.gz\"; reused=1; "
+                "if [ ! -s \"$archive\" ] || ! gzip -t \"$archive\"; then "
+                f"temporary=\"$cache_dir/.$version.{transfer_id}.tmp\"; "
+                "trap 'rm -f \"$temporary\"' EXIT; "
+                f"tar -cf - -C '{remote_parent}' '{directory_name}' "
+                "| gzip -1 > \"$temporary\"; "
+                "mv \"$temporary\" \"$archive\"; trap - EXIT; reused=0; fi; "
+                f"count=$(find '{REMOTE_DATA_ROOT}/{directory}' -type f | wc -l); "
+                "size=$(stat -c %s \"$archive\"); "
+                "digest=$(sha256sum \"$archive\" | cut -d' ' -f1); "
+                "touch \"$archive\"; "
+                "ls -1t \"$cache_dir\"/*.tar.gz 2>/dev/null | "
+                f"tail -n +{ARCHIVE_CACHE_KEEP + 1} | xargs -r rm -f; "
+                "printf '%s\\t%s\\t%s\\t%s\\t%s\\n' "
+                "\"$count\" \"$size\" \"$version\" \"$digest\" \"$reused\""
+            ),
             password=password,
-            show_progress=True,
         )
+        remote_count_text, remote_size_text, version, remote_digest, remote_reused_text = (
+            remote.stdout.strip().split("\t", maxsplit=4)
+        )
+        remote_count = int(remote_count_text)
+        remote_size = int(remote_size_text)
+        if not re.fullmatch(r"[0-9a-f]{64}", version):
+            raise RuntimeError(f"服务器同步归档版本无效：目录={directory}")
+        if not re.fullmatch(r"[0-9a-f]{64}", remote_digest):
+            raise RuntimeError(f"服务器同步归档摘要无效：目录={directory}")
+        remote_archive = (
+            f"{REMOTE_DATA_ROOT}/{ARCHIVE_CACHE_DIRECTORY}/"
+            f"{directory_key}/{version}.tar.gz"
+        )
+        cache_dir = _local_archive_cache_dir(local_data_root, directory)
+        cache_dir.mkdir(parents=True, exist_ok=True)
+        local_archive = cache_dir / f"{version}.tar.gz"
+        local_reused = (
+            local_archive.is_file()
+            and local_archive.stat().st_size == remote_size
+            and _file_digest(local_archive) == remote_digest
+        )
+        if not local_reused:
+            temporary_archive = cache_dir / f".{version}.{transfer_id}.tmp"
+            try:
+                _run_command(
+                    "scp",
+                    *_ssh_options(),
+                    f"{server}:{remote_archive}",
+                    str(temporary_archive),
+                    password=password,
+                    show_progress=True,
+                )
+                if (
+                    not temporary_archive.is_file()
+                    or temporary_archive.stat().st_size != remote_size
+                    or _file_digest(temporary_archive) != remote_digest
+                ):
+                    raise RuntimeError(
+                        f"服务器同步归档大小不一致：目录={directory}"
+                    )
+                temporary_archive.replace(local_archive)
+            finally:
+                temporary_archive.unlink(missing_ok=True)
+        os.utime(local_archive, None)
+        _prune_local_archive_cache(cache_dir)
+        if not local_archive.is_file() or local_archive.stat().st_size != remote_size:
+            raise RuntimeError(
+                f"服务器同步归档大小不一致：目录={directory}"
+            )
+        with tarfile.open(local_archive, "r:gz") as stream:
+            extraction_root = temporary_root.resolve()
+            for member in stream.getmembers():
+                if not (member.isdir() or member.isfile()):
+                    raise RuntimeError(
+                        f"服务器同步归档包含不支持的成员：{member.name}"
+                    )
+                member_path = (temporary_root / member.name).resolve()
+                if (
+                    not member_path.is_relative_to(extraction_root)
+                    or Path(member.name).parts[:1] != (directory_name,)
+                ):
+                    raise RuntimeError(
+                        f"服务器同步归档包含非法路径：{member.name}"
+                    )
+            stream.extractall(temporary_root)
         if not downloaded.is_dir():
             raise RuntimeError(f"服务器同步目录无效：{directory}")
         file_count = sum(path.is_file() for path in downloaded.rglob("*"))
+        if file_count != remote_count:
+            raise RuntimeError(
+                f"服务器同步文件数不一致：目录={directory}；"
+                f"服务器={remote_count}；本地={file_count}"
+            )
         if target.exists():
             target.replace(backup)
         try:
@@ -237,7 +362,12 @@ def _pull_directory_atomic(
                 backup.replace(target)
             raise
         shutil.rmtree(backup, ignore_errors=True)
-        return file_count
+        return {
+            "files": file_count,
+            "archiveVersion": version,
+            "remoteArchiveReused": remote_reused_text == "1",
+            "localArchiveReused": local_reused,
+        }
     finally:
         shutil.rmtree(temporary_root, ignore_errors=True)
 
@@ -409,7 +539,11 @@ def _create_sqlite_snapshot(source: Path, target: Path) -> None:
 
 
 def _directory_publish_command(
-    directory: str, transfer_id: str, file_count: int, digest: str
+    directory: str,
+    transfer_id: str,
+    file_count: int,
+    digest: str,
+    archive_version: str,
 ) -> str:
     """Verify the uploaded archive and replace under the shared lock; retain rollback data."""
     if directory not in {
@@ -420,14 +554,24 @@ def _directory_publish_command(
         "backtests",
         "models/prepared",
         "models/backtests",
+        "market/raw/daily",
+        "market/derived/basic",
+        "market/derived/factor",
+        "market/derived/minute5_summary",
     }:
         raise ValueError("无效的推送目录")
     if not re.fullmatch(r"[0-9a-f]{32}", transfer_id):
         raise ValueError("无效的传输标识")
     if not re.fullmatch(r"[0-9a-f]{64}", digest) or file_count < 1:
         raise ValueError("无效的归档校验信息")
-    archive = f"/tmp/stock-sync-{transfer_id}.tar.gz"
+    if not re.fullmatch(r"[0-9a-f]{64}", archive_version):
+        raise ValueError("无效的归档版本")
     directory_name = Path(directory).name
+    directory_key = directory.replace("/", "-")
+    archive = (
+        f"{REMOTE_DATA_ROOT}/{ARCHIVE_CACHE_DIRECTORY}/"
+        f"{directory_key}/{archive_version}.tar.gz"
+    )
     directory_parent = Path(directory).parent.as_posix()
     staging = f"{REMOTE_DATA_ROOT}/.{directory_name}.sync-{transfer_id}"
     backup = f"{REMOTE_DATA_ROOT}/.{directory_name}.previous-{transfer_id}"
@@ -465,37 +609,100 @@ def _push_directory_archive(
     password: str,
 ) -> dict[str, object]:
     transfer_id = uuid4().hex
-    remote_archive = f"/tmp/stock-sync-{transfer_id}.tar.gz"
-    with tempfile.TemporaryDirectory(prefix="stock-sync-archive-") as temporary:
-        archive = Path(temporary) / f"{directory}.tar.gz"
-        archive.parent.mkdir(parents=True, exist_ok=True)
-        file_count = _create_push_archive(local_data_root / directory, archive)
-        with archive.open("rb") as stream:
-            digest = hashlib.file_digest(stream, "sha256").hexdigest()
-        LOGGER.info("同步归档生成完成：目录=%s；文件数=%d；大小=%d", directory, file_count, archive.stat().st_size)
-        _run_command(
-            "scp", *_ssh_options(), str(archive), f"{server}:{remote_archive}",
-            password=password, show_progress=True,
-        )
-        # An uncertain SSH result must not trigger cleanup or a second replacement.
-        remote = _run_command(
-            "ssh", *_ssh_options(), server,
-            _directory_publish_command(directory, transfer_id, file_count, digest),
-            password=password,
-        )
+    archive, file_count, version, digest, local_reused = _cached_push_archive(
+        local_data_root, directory
+    )
+    directory_key = directory.replace("/", "-")
+    remote_cache_dir = (
+        f"{REMOTE_DATA_ROOT}/{ARCHIVE_CACHE_DIRECTORY}/{directory_key}"
+    )
+    remote_archive = f"{remote_cache_dir}/{version}.tar.gz"
+    remote_temporary = f"/tmp/stock-sync-{transfer_id}.tar.gz"
+    remote_cache = _run_command(
+        "ssh",
+        *_ssh_options(),
+        server,
+        (
+            f"if [ -s '{remote_archive}' ] && "
+            f"printf '%s  %s\\n' '{digest}' '{remote_archive}' | "
+            "sha256sum -c - >/dev/null 2>&1; then printf '1\\n'; "
+            "else printf '0\\n'; fi"
+        ),
+        password=password,
+    )
+    remote_reused = remote_cache.stdout.strip() == "1"
+    if not remote_reused:
+        try:
+            _run_command(
+                "scp",
+                *_ssh_options(),
+                str(archive),
+                f"{server}:{remote_temporary}",
+                password=password,
+                show_progress=True,
+            )
+            _run_command(
+                "ssh",
+                *_ssh_options(),
+                server,
+                (
+                    "set -e; "
+                    f"mkdir -p '{remote_cache_dir}'; "
+                    f"printf '%s  %s\\n' '{digest}' '{remote_temporary}' | "
+                    "sha256sum -c - >&2; "
+                    f"mv '{remote_temporary}' '{remote_archive}'; "
+                    f"touch '{remote_archive}'; "
+                    f"ls -1t '{remote_cache_dir}'/*.tar.gz 2>/dev/null | "
+                    f"tail -n +{ARCHIVE_CACHE_KEEP + 1} | xargs -r rm -f"
+                ),
+                password=password,
+            )
+        except Exception:
+            _run_command(
+                "ssh",
+                *_ssh_options(),
+                server,
+                f"rm -f '{remote_temporary}'",
+                check=False,
+                password=password,
+            )
+            raise
+    # An uncertain publish result must not trigger a second replacement.
+    remote = _run_command(
+        "ssh",
+        *_ssh_options(),
+        server,
+        _directory_publish_command(
+            directory, transfer_id, file_count, digest, version
+        ),
+        password=password,
+    )
     fields = remote.stdout.strip().split("\t", maxsplit=1)
     remote_count = int(fields[0])
     backup = fields[1] if len(fields) == 2 else ""
     if remote_count != file_count:
         raise RuntimeError(f"远端同步文件数不一致：目录={directory}；本地={file_count}；远端={remote_count}")
-    LOGGER.info("服务器目录校验与切换完成：目录=%s；保留备份=%s；传输归档=%s", directory, backup or "无原目录", remote_archive)
-    return {"files": file_count, "backup": backup}
+    LOGGER.info(
+        "服务器目录校验与切换完成：目录=%s；保留备份=%s；归档版本=%s；"
+        "本地复用=%s；远端复用=%s",
+        directory,
+        backup or "无原目录",
+        version,
+        local_reused,
+        remote_reused,
+    )
+    return {
+        "files": file_count,
+        "backup": backup,
+        "archiveVersion": version,
+        "localArchiveReused": local_reused,
+        "remoteArchiveReused": remote_reused,
+    }
 
 
-def _create_push_archive(source: Path, archive: Path) -> int:
-    files = _push_files(source)
-    if not files:
-        raise ValueError(f"本地同步目录没有文件：{source}")
+def _create_push_archive(
+    source: Path, archive: Path, files: list[Path]
+) -> None:
     total = len(files)
     LOGGER.info("同步归档开始：目录=%s；文件数=%d", source.name, total)
     with tarfile.open(archive, "w:gz", compresslevel=1) as stream:
@@ -509,7 +716,94 @@ def _create_push_archive(source: Path, archive: Path) -> int:
                     total,
                     index / total * 100,
                 )
-    return total
+
+
+def _cached_push_archive(
+    local_data_root: Path, directory: str
+) -> tuple[Path, int, str, str, bool]:
+    source = local_data_root / directory
+    files = _push_files(source)
+    if not files:
+        raise ValueError(f"本地同步目录没有文件：{source}")
+    version = _directory_version(source, files)
+    cache_dir = _local_archive_cache_dir(local_data_root, directory)
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    archive = cache_dir / f"{version}.tar.gz"
+    digest_path = cache_dir / f"{version}.sha256"
+    try:
+        cached_digest = digest_path.read_text(encoding="ascii").strip()
+    except OSError:
+        cached_digest = ""
+    reused = (
+        archive.is_file()
+        and archive.stat().st_size > 0
+        and re.fullmatch(r"[0-9a-f]{64}", cached_digest) is not None
+        and _file_digest(archive) == cached_digest
+    )
+    if not reused:
+        archive.unlink(missing_ok=True)
+        digest_path.unlink(missing_ok=True)
+        temporary = cache_dir / f".{version}.{uuid4().hex}.tmp"
+        try:
+            _create_push_archive(source, temporary, files)
+            if _directory_version(source, files) != version:
+                raise RuntimeError(
+                    f"同步归档期间目录发生变化：{directory}"
+                )
+            temporary.replace(archive)
+        finally:
+            temporary.unlink(missing_ok=True)
+    digest = cached_digest if reused else _file_digest(archive)
+    if not reused:
+        digest_path.write_text(digest, encoding="ascii")
+    os.utime(archive, None)
+    os.utime(digest_path, None)
+    _prune_local_archive_cache(cache_dir)
+    LOGGER.info(
+        "同步归档就绪：目录=%s；文件数=%d；大小=%d；版本=%s；复用=%s",
+        directory,
+        len(files),
+        archive.stat().st_size,
+        version,
+        reused,
+    )
+    return archive, len(files), version, digest, reused
+
+
+def _directory_version(source: Path, files: list[Path]) -> str:
+    digest = hashlib.sha256()
+    for path in files:
+        stat = path.stat()
+        record = (
+            f"{path.relative_to(source).as_posix()}\t"
+            f"{stat.st_size}\t{stat.st_mtime_ns}\n"
+        )
+        digest.update(record.encode("utf-8"))
+    return digest.hexdigest()
+
+
+def _file_digest(path: Path) -> str:
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def _local_archive_cache_dir(local_data_root: Path, directory: str) -> Path:
+    return (
+        local_data_root
+        / ARCHIVE_CACHE_DIRECTORY
+        / directory.replace("/", "-")
+    )
+
+
+def _prune_local_archive_cache(cache_dir: Path) -> None:
+    archives = sorted(
+        cache_dir.glob("*.tar.gz"),
+        key=lambda path: path.stat().st_mtime_ns,
+        reverse=True,
+    )
+    for archive in archives[ARCHIVE_CACHE_KEEP:]:
+        archive.unlink(missing_ok=True)
+        archive.with_suffix("").with_suffix(".sha256").unlink(missing_ok=True)
 
 
 def _push_files(source: Path) -> list[Path]:
@@ -646,4 +940,4 @@ def _run_command(
         raise RuntimeError(detail) from error
 
 
-# AI_GENERATE_END-------- -------------------------
+# AI_GENERATE_END------------ -------------------------
