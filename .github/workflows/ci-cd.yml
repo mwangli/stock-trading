@@ -90,6 +90,8 @@ jobs:
         working-directory: stock-web
       - run: npm run build:desktop
         working-directory: stock-web
+      - name: Prepare desktop core resources
+        run: node stock-desktop/scripts/prepare-core.mjs
       - name: Check desktop shell
         run: cargo check --manifest-path stock-desktop/src-tauri/Cargo.toml
 

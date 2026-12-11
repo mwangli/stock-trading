@@ -1,4 +1,5 @@
-// AI_GENERATE_START -------------------
+// AI_GENERATE_START --------------------
+
 package com.stock.console.market;
 
 import com.stock.console.config.ConsoleProperties;
@@ -106,7 +107,7 @@ public class MarketRepository {
                     FROM read_parquet(?) AS instruments
                     WHERE instruments.security_type = '1'
                       AND coalesce(instruments.status, '') IN ('', '1')
-                      AND instruments.trade_status = '1'
+                      AND coalesce(instruments.trade_status, '') IN ('', '1')
                       AND (? = '' OR instruments.code ILIKE ? OR instruments.code_name ILIKE ?)
                     ORDER BY instruments.code
                     LIMIT ?
@@ -186,7 +187,7 @@ public class MarketRepository {
                     ON bars.code = instruments.code AND CAST(bars.trade_date AS DATE) = CAST(? AS DATE)
                 WHERE instruments.security_type = '1'
                   AND coalesce(instruments.status, '') IN ('', '1')
-                  AND instruments.trade_status = '1'
+                  AND coalesce(instruments.trade_status, '') IN ('', '1')
                   AND (? = '' OR instruments.code ILIKE ? OR instruments.code_name ILIKE ?)
                 """;
         String countSql = "SELECT count(*) AS total " + countFilter;
@@ -196,7 +197,7 @@ public class MarketRepository {
                     FROM read_parquet(?) AS instruments
                     WHERE instruments.security_type = '1'
                       AND coalesce(instruments.status, '') IN ('', '1')
-                      AND instruments.trade_status = '1'
+                      AND coalesce(instruments.trade_status, '') IN ('', '1')
                       AND (? = '' OR instruments.code ILIKE ? OR instruments.code_name ILIKE ?)
                     ORDER BY instruments.code
                     LIMIT ? OFFSET ?
@@ -695,4 +696,4 @@ public class MarketRepository {
         return message == null || message.isBlank() ? "行情数据源无法读取" : message;
     }
 }
-// AI_GENERATE_END -------------------
+// AI_GENERATE_END --------------------
