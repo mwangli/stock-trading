@@ -206,10 +206,8 @@
     "form": {
       "title": "Welcome Back",
       "subtitle": "Enter your credentials to access the terminal",
-      "usernamePlaceholder": "Username: admin",
-      "passwordPlaceholder": "Password: any",
+      "hint": "Sign in with your administrator account",
       "button": "Initiate Session",
-      "forgotPassword": "Forgot password?",
       "systemStatus": "System Status: Normal"
     },
     "footer": "AI-AGENT SMART STOCK TRADING SYSTEM ©2024"

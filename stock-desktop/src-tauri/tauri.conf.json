@@ -4,8 +4,8 @@
   "version": "0.1.0",
   "identifier": "com.stock.research",
   "build": {
-    "beforeDevCommand": "npm --prefix ../stock-web run dev:desktop",
-    "beforeBuildCommand": "npm --prefix ../stock-web run build:desktop",
+    "beforeDevCommand": "npm run build:core && npm --prefix ../stock-web run dev:desktop",
+    "beforeBuildCommand": "npm run build:core && npm --prefix ../stock-web run build:desktop",
     "devUrl": "http://127.0.0.1:1420",
     "frontendDist": "../../stock-web/dist"
   },
@@ -29,6 +29,7 @@
   "bundle": {
     "active": true,
     "targets": ["nsis"],
+    "resources": { "target/core-package/": "core/" },
     "icon": ["icons/icon.png", "icons/icon.ico"]
   }
 }

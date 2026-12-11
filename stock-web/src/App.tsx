@@ -1,4 +1,4 @@
-// AI_GENERATE_START--------------------------------------
+// AI_GENERATE_START---------------------------------------
 
 import { Suspense, lazy } from 'react';
 import { BrowserRouter as Router } from 'react-router-dom';
@@ -15,13 +15,9 @@ const PageFallback = (
   </div>
 );
 
-function App() {
+function WebApp() {
   const platform = usePlatform();
   const isLocalUiStyleDemo = import.meta.env.DEV && window.location.pathname === '/uiStyleDemos';
-  if (import.meta.env.VITE_APP_MODE === 'desktop') {
-    return <Suspense fallback={PageFallback}><DesktopResearchApp /></Suspense>;
-  }
-
   return (
     <Router>
       <Suspense fallback={PageFallback}>
@@ -31,5 +27,11 @@ function App() {
   );
 }
 
+function App() {
+  return import.meta.env.VITE_APP_MODE === 'desktop'
+    ? <Suspense fallback={PageFallback}><DesktopResearchApp /></Suspense>
+    : <WebApp />;
+}
+
 export default App;
-// AI_GENERATE_END--------------------------------------
+// AI_GENERATE_END---------------------------------------

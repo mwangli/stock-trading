@@ -1,4 +1,5 @@
-// AI_GENERATE_START ----
+// AI_GENERATE_START -----
+
 package com.stock.console.notification;
 
 import com.stock.console.config.ConsoleProperties;
@@ -111,9 +112,9 @@ class NotificationRepositoryTest {
                 tempDir,
                 tempDir.resolve("task.log"),
                 tempDir.toString(),
-                new ConsoleProperties.Auth("admin", "hash"),
+                new ConsoleProperties.Auth("admin", ""),
                 null,
                 null);
     }
 }
-// AI_GENERATE_END ----
+// AI_GENERATE_END -----

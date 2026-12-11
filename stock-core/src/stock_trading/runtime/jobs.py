@@ -1,4 +1,4 @@
-# AI_GENERATE_START-
+# AI_GENERATE_START--
 
 from __future__ import annotations
 
@@ -182,7 +182,7 @@ class JobStore:
                     (run_id, request_id, action, json.dumps(parameters, ensure_ascii=False), environment,
                      str(request.get("source", "CLI"))[:32], str(request.get("requestedBy", "local"))[:128],
                      datetime.now(ZoneInfo("Asia/Shanghai")).date().isoformat(), now()))
-            command = [sys.executable, "-m", "stock_trading.runtime.cli", "--home", str(self.home),
+            command = [sys.executable, "-P", "-m", "stock_trading.runtime.cli", "--home", str(self.home),
                        "--environment", environment, "worker", "--run-id", run_id]
             options: dict[str, Any] = {"stdin": subprocess.DEVNULL, "stdout": subprocess.DEVNULL,
                                        "stderr": subprocess.DEVNULL, "close_fds": True, "cwd": self.home}
@@ -214,4 +214,4 @@ class JobStore:
             text = stream.read().decode("utf-8", errors="replace")
         return {"lines": redact(text.splitlines()[-500:])}
 
-# AI_GENERATE_END-
+# AI_GENERATE_END--

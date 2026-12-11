@@ -1,4 +1,4 @@
-# AI_GENERATE_START----------------------- --------------------------------------------
+# AI_GENERATE_START------------------------ --------------------------------------------
 
 from __future__ import annotations
 
@@ -1046,8 +1046,11 @@ def automatic_model_segments(
     label_horizon: int = 2,
     *,
     split: tuple[int, int, int] | None = None,
+    date_range: tuple[date, date] | None = None,
 ) -> ModelSegments:
     calendar = [date.fromisoformat(value) for value in calendar_path.read_text(encoding="utf-8").splitlines() if value.strip()]
+    if date_range is not None:
+        calendar = [day for day in calendar if date_range[0] <= day <= date_range[1]]
     if maximum_days is not None:
         if maximum_days <= 0:
             raise ValueError("训练窗口交易日数必须大于 0")
@@ -1128,4 +1131,4 @@ def walk_forward_model_segments(
     return tuple(windows)
 
 
-# AI_GENERATE_END----------------------- --------------------------------------------
+# AI_GENERATE_END------------------------ --------------------------------------------

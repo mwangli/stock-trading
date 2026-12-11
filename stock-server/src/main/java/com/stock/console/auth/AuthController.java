@@ -1,4 +1,4 @@
-// AI_GENERATE_START --
+// AI_GENERATE_START ---
 
 package com.stock.console.auth;
 
@@ -111,10 +111,9 @@ public class AuthController {
             return false;
         }
     }
-
     public record LoginRequest(
             @NotBlank @Size(max = 128) String username,
             @NotBlank @Size(max = 128) String password) {
     }
 }
-// AI_GENERATE_END --
+// AI_GENERATE_END ---

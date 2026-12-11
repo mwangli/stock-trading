@@ -1,4 +1,4 @@
-// AI_GENERATE_START--
+// AI_GENERATE_START---
 
 import React, { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
 import request, { setCsrfToken } from '../utils/request';
@@ -90,4 +90,4 @@ export const useAuth = (): AuthContextValue => {
   }
   return context;
 };
-// AI_GENERATE_END--
+// AI_GENERATE_END---

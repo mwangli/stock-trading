@@ -206,10 +206,8 @@
     "form": {
       "title": "欢迎归来",
       "subtitle": "输入凭证以访问终端",
-      "usernamePlaceholder": "账户: admin",
-      "passwordPlaceholder": "口令: any",
+      "hint": "使用管理员账户登录",
       "button": "启动会话",
-      "forgotPassword": "忘记密码？",
       "systemStatus": "系统状态: 正常"
     },
     "footer": "AI-AGENT智能股票自动交易系统 ©2024"

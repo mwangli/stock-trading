@@ -1,4 +1,4 @@
-# AI_GENERATE_START--
+# AI_GENERATE_START---
 
 from __future__ import annotations
 
@@ -42,6 +42,15 @@ _LOCAL = [
     {"action": "model-stability", "label": "滚动稳定性研究", "parameters": [_MODEL, _FORCE]},
     {"action": "model-research-list", "label": "查询研究记录", "parameters": []},
     {"action": "model-export", "label": "导出选定模型交付包", "parameters": [_MODEL]},
+    {"action": "model-research", "label": "新建完整研究", "parameters": [
+        _parameter("name", "实验名称", required=True),
+        _parameter("model", "模型 ID", required=True),
+        _parameter("date", "研究日期范围", required=True),
+        _parameter("split", "训练:验证:测试占比", default="70:15:15"),
+        _parameter("capital", "研究本金", "integer", default=10000),
+        _parameter("collect", "先采集所需行情", "boolean", default=False),
+        _FORCE,
+    ]},
 ]
 
 
@@ -102,4 +111,4 @@ def validate(action: str, parameters: Any, environment: str) -> dict[str, Any]:
         result[name] = value
     return result
 
-# AI_GENERATE_END--
+# AI_GENERATE_END---

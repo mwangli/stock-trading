@@ -1,4 +1,4 @@
-name: Monorepo Build
+name: Monorepo CI/CD
 
 on:
   push:
@@ -6,6 +6,16 @@ on:
   pull_request:
     branches: [master]
   workflow_dispatch:
+    inputs:
+      deploy:
+        description: Push images and deploy to the production server
+        type: boolean
+        default: false
+      modules:
+        description: Services to build and deploy
+        type: choice
+        default: all
+        options: [all, stock-web, stock-server, stock-core]
 
 permissions:
   contents: read
@@ -43,7 +53,7 @@ jobs:
           java-version: '17'
           cache: maven
       - name: Build Java backend
-        run: mvn -B -DskipTests -f stock-server/pom.xml package
+        run: mvn -B -f stock-server/pom.xml package
       - uses: actions/upload-artifact@v4
         with:
           name: stock-server-${{ github.sha }}
@@ -84,13 +94,92 @@ jobs:
         run: cargo check --manifest-path stock-desktop/src-tauri/Cargo.toml
 
   images:
-    if: github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'workflow_dispatch' && inputs.deploy && github.ref == 'refs/heads/master'
     runs-on: ubuntu-latest
+    environment: production
     needs: [core, server, web]
     strategy:
+      fail-fast: false
       matrix:
-        module: [stock-web, stock-server, stock-core]
+        module: ${{ fromJSON(inputs.modules == 'all' && '["stock-web","stock-server","stock-core"]' || format('["{0}"]', inputs.modules)) }}
     steps:
       - uses: actions/checkout@v7
-      - name: Build container image without deploying
-        run: docker build -f ${{ matrix.module }}/Dockerfile -t ${{ matrix.module }}:${{ github.sha }} .
+      - uses: docker/setup-buildx-action@v4
+      - uses: docker/login-action@v4
+        with:
+          registry: ${{ vars.ACR_REGISTRY }}
+          username: ${{ vars.ACR_USERNAME }}
+          password: ${{ secrets.ACR_PASSWORD }}
+      - name: Select image tag
+        id: image
+        env:
+          MODULE: ${{ matrix.module }}
+          REGISTRY: ${{ vars.ACR_REGISTRY }}
+          NAMESPACE: ${{ vars.ACR_NAMESPACE }}
+          WEB_IMAGE: ${{ vars.FRONTEND_IMAGE_NAME }}
+          SERVER_IMAGE: ${{ vars.BACKEND_IMAGE_NAME }}
+        run: |
+          case "$MODULE" in
+            stock-web) image="$WEB_IMAGE" ;;
+            stock-server) image="$SERVER_IMAGE" ;;
+            stock-core) image=stock-core ;;
+            *) exit 2 ;;
+          esac
+          printf 'tag=%s/%s/%s:%s\n' "$REGISTRY" "$NAMESPACE" "$image" "$GITHUB_SHA" >> "$GITHUB_OUTPUT"
+      - name: Build and push image
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: ${{ matrix.module }}/Dockerfile
+          push: true
+          provenance: false
+          tags: ${{ steps.image.outputs.tag }}
+          cache-from: type=gha,scope=${{ matrix.module }}
+          cache-to: type=gha,scope=${{ matrix.module }},mode=min
+
+  deploy:
+    needs: [images]
+    runs-on: ubuntu-latest
+    environment: production
+    concurrency:
+      group: stock-production-deploy
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v7
+      - name: Upload deployment configuration
+        uses: appleboy/scp-action@v1.0.0
+        with:
+          host: ${{ vars.SERVER_HOST }}
+          username: ${{ vars.SERVER_USER }}
+          password: ${{ secrets.SERVER_PASSWORD }}
+          port: ${{ vars.SERVER_PORT }}
+          fingerprint: ${{ vars.SERVER_FINGERPRINT }}
+          source: docker-compose.yml,.github/script/deploy-images.sh,.github/script/scheduler.sh,.github/config/stock-trading.cron
+          target: /root/stock-trading/releases/${{ github.sha }}
+      - name: Pull images, deploy and verify containers
+        uses: appleboy/ssh-action@v1.2.5
+        env:
+          RELEASE_SHA: ${{ github.sha }}
+          MODULES: ${{ inputs.modules }}
+          RELEASE_WEB_IMAGE: ${{ format('{0}/{1}/{2}:{3}', vars.ACR_REGISTRY, vars.ACR_NAMESPACE, vars.FRONTEND_IMAGE_NAME, github.sha) }}
+          RELEASE_SERVER_IMAGE: ${{ format('{0}/{1}/{2}:{3}', vars.ACR_REGISTRY, vars.ACR_NAMESPACE, vars.BACKEND_IMAGE_NAME, github.sha) }}
+          RELEASE_CORE_IMAGE: ${{ format('{0}/{1}/stock-core:{2}', vars.ACR_REGISTRY, vars.ACR_NAMESPACE, github.sha) }}
+          ACR_REGISTRY: ${{ vars.ACR_REGISTRY }}
+          ACR_USERNAME: ${{ vars.ACR_USERNAME }}
+          ACR_PASSWORD: ${{ secrets.ACR_PASSWORD }}
+        with:
+          host: ${{ vars.SERVER_HOST }}
+          username: ${{ vars.SERVER_USER }}
+          password: ${{ secrets.SERVER_PASSWORD }}
+          port: ${{ vars.SERVER_PORT }}
+          fingerprint: ${{ vars.SERVER_FINGERPRINT }}
+          command_timeout: 30m
+          envs: RELEASE_SHA,MODULES,RELEASE_WEB_IMAGE,RELEASE_SERVER_IMAGE,RELEASE_CORE_IMAGE,ACR_REGISTRY,ACR_USERNAME,ACR_PASSWORD
+          script: |
+            set -eu
+            export DOCKER_CONFIG="$(mktemp -d)"
+            trap 'rm -rf "$DOCKER_CONFIG"' EXIT
+            printf '%s' "$ACR_PASSWORD" | docker login "$ACR_REGISTRY" --username "$ACR_USERNAME" --password-stdin
+            root="$HOME/stock-trading"
+            release="$root/releases/$RELEASE_SHA"
+            bash "$release/.github/script/deploy-images.sh" "$root" "$release" "$MODULES"

@@ -1,4 +1,5 @@
-# AI_GENERATE_START- ----------
+# AI_GENERATE_START- -----------
+
 from __future__ import annotations
 
 import logging
@@ -303,7 +304,10 @@ def require_data_quality(
 
 
 def stock_basics_valid(store, snapshot_date: date) -> bool:
-    frame = store.read_stock_basics()
+    try:
+        frame = store.read_stock_basics()
+    except FileNotFoundError:
+        return False
     required = {
         "code", "code_name", "ipo_date", "out_date", "security_type",
         "market_category", "status", "trade_status", "snapshot_date",
@@ -911,4 +915,4 @@ def _eligible_daily_rows(frame: pd.DataFrame) -> pd.DataFrame:
             & (frame["volume"].astype(float) > 0)
         ]
 
-# AI_GENERATE_END- ----------
+# AI_GENERATE_END- -----------

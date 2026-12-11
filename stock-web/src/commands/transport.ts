@@ -1,4 +1,4 @@
-// AI_GENERATE_START---
+// AI_GENERATE_START-----
 
 import request from '../utils/request';
 
@@ -83,9 +83,37 @@ export const webCommandTransport: CommandTransport = {
   },
 };
 
+export const DEFAULT_RESEARCH_DIR = 'D:\\stock-trading';
+
 export interface LocalCoreSettings {
-  pythonExecutable: string;
   projectDir: string;
+}
+
+export interface PythonInterpreter {
+  pythonVersion: string;
+  pythonExecutable: string;
+  compatible: boolean;
+  ready: boolean;
+  missing: string[];
+}
+
+export interface CoreEnvironment {
+  available: boolean;
+  ready: boolean;
+  requiredPython: string;
+  interpreters: PythonInterpreter[];
+  pythonVersion: string | null;
+  pythonExecutable: string | null;
+  missing: string[];
+  message: string;
+}
+
+export interface CoreActivity {
+  kind: 'environment' | 'dependencies' | 'scan';
+  status: 'RUNNING' | 'SUCCEEDED' | 'FAILED';
+  label: string;
+  completed?: number | null;
+  total?: number | null;
 }
 
 interface NativeWindow extends Window {
@@ -117,4 +145,4 @@ export const commandError = (error: unknown): string => {
 
 export const isRunning = (status: RunStatus) => status === 'PENDING' || status === 'RUNNING';
 
-// AI_GENERATE_END---
+// AI_GENERATE_END-----

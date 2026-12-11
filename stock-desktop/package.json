@@ -6,6 +6,7 @@
   "scripts": {
     "dev": "tauri dev",
     "build": "tauri build",
+    "build:core": "node scripts/prepare-core.mjs",
     "tauri": "tauri"
   },
   "devDependencies": {

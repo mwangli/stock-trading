@@ -1,4 +1,4 @@
-// AI_GENERATE_START -
+// AI_GENERATE_START --
 import React, { useEffect, useRef, useState } from 'react';
 import { Button, Input, message, Tooltip } from 'antd';
 import { LockOutlined, MoonOutlined, SunOutlined, UserOutlined } from '@ant-design/icons';
@@ -283,6 +283,8 @@ const Login: React.FC = () => {
             prefix={<UserOutlined />}
             value={username}
             placeholder={t('common.username')}
+            autoComplete="username"
+            aria-label={t('common.username')}
             onChange={(event) => setUsername(event.target.value)}
             onPressEnter={() => void submit()}
           />
@@ -291,6 +293,8 @@ const Login: React.FC = () => {
             prefix={<LockOutlined />}
             value={password}
             placeholder={t('common.password')}
+            autoComplete="current-password"
+            aria-label={t('common.password')}
             onChange={(event) => setPassword(event.target.value)}
             onPressEnter={() => void submit()}
           />
@@ -298,11 +302,11 @@ const Login: React.FC = () => {
             {t('login.form.button')}
           </Button>
         </div>
-        <p className="mt-6 text-center text-xs text-[var(--text-muted)]">使用管理员账户登录</p>
+        <p className="mt-6 text-center text-xs text-[var(--text-muted)]">{t('login.form.hint')}</p>
       </section>
     </main>
   );
 };
 
 export default Login;
-// AI_GENERATE_END -
+// AI_GENERATE_END --

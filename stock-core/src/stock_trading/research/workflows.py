@@ -1,4 +1,4 @@
-# AI_GENERATE_START----5-- ------------
+# AI_GENERATE_START-----5-- ------------
 
 from __future__ import annotations
 
@@ -277,23 +277,35 @@ def run_training_pipeline(
     force: bool = False,
     *,
     split: tuple[int, int, int] | None = None,
+    date_range: tuple[date, date] | None = None,
 ) -> dict[str, object]:
     """只训练模型，成功后原子替换当前制品。"""
     model = create_research_model(config, spec)
-    start_date, end_date = model.date_range() or default_training_range(config)
+    calendar_path = model.qlib_dir / "calendars" / "day.txt"
+    if not calendar_path.is_file():
+        raise ValueError("模型 Qlib 数据不存在，无法训练")
+    segments = automatic_model_segments(
+        calendar_path, None, spec.label_horizon, split=split, date_range=date_range
+    )
+    if date_range is None:
+        start_date, end_date = model.date_range() or default_training_range(config)
+    else:
+        calendar = [
+            date.fromisoformat(value)
+            for value in calendar_path.read_text(encoding="utf-8").splitlines()
+            if value.strip()
+        ]
+        calendar = [day for day in calendar if date_range[0] <= day <= date_range[1]]
+        start_date, end_date = calendar[0], calendar[-1]
     codes = default_training_codes(config, start_date, end_date)
     preparation = assert_training_data_ready(
         config, spec, codes, start_date, end_date
     )
     preparation_summary = _preparation_summary(preparation)
     target = model.artifact_dir
-    calendar_path = model.qlib_dir / "calendars" / "day.txt"
-    if not calendar_path.is_file():
-        raise ValueError("模型 Qlib 数据不存在，无法训练")
-    segments = automatic_model_segments(calendar_path, None, spec.label_horizon, split=split)
     store = StateStore(config.state_db_path)
     reuse = not force and model_artifacts_valid(target, spec)
-    if reuse and split is not None:
+    if reuse:
         manifest_path = target / "model_manifest.json"
         existing = json.loads(manifest_path.read_text(encoding="utf-8")) if manifest_path.is_file() else {}
         requested_segments = {
@@ -301,6 +313,8 @@ def run_training_pipeline(
             for part in ("train", "valid", "test") for edge in ("start", "end")
         }
         reuse = existing.get("trainSegments") == requested_segments
+        if split is not None:
+            reuse = reuse and existing.get("trainSplit") == list(split)
     if reuse:
         state = (
             None
@@ -570,52 +584,30 @@ def run_backtest_pipeline(
         order_fee=order_fee,
     )
     target = backtest_directory(config.backtest_dir, resolved_backtest_id)
-    if (
-        not force
-        and backtest_artifact_valid(
-            target,
-            initial_cash=config.backtest_capital,
-            retain_rank_limit=config.retain_rank_limit,
-            fallback_retain_rank_limit=fallback_retain_rank_limit,
-            rank_grace_days=rank_grace_days,
-            max_holding_days=config.trading_max_holding_days,
-            slippage_bps=slippage_bps,
-            order_fee=(
-                0.0 if order_fee is None else order_fee
-            ),
-        )
-    ):
-        result = read_backtest_summary(target)
-        evaluation = evaluate_candidate(
-            config, spec, model_dir, result, resolved_backtest_id
-        )
-        _write_backtest_metadata(
-            target,
-            resolved_backtest_id,
-            spec,
-            model_dir,
-            result,
-            evaluation,
-        )
-        return {
-            "modelId": spec.model_id,
-            "backtestId": resolved_backtest_id,
-            "backtest": result,
-            "evaluation": evaluation,
-            "artifactPath": str(target),
-            "reused": True,
-        }
-    result = run_backtest(
-        config,
-        spec,
-        model.qlib_dir,
-        model_dir,
-        resolved_backtest_id,
+    reused = not force and backtest_artifact_valid(
+        target,
+        initial_cash=config.backtest_capital,
+        retain_rank_limit=config.retain_rank_limit,
         fallback_retain_rank_limit=fallback_retain_rank_limit,
         rank_grace_days=rank_grace_days,
+        max_holding_days=config.trading_max_holding_days,
         slippage_bps=slippage_bps,
-        order_fee=order_fee,
+        order_fee=0.0 if order_fee is None else order_fee,
     )
+    if reused:
+        result = read_backtest_summary(target)
+    else:
+        result = run_backtest(
+            config,
+            spec,
+            model.qlib_dir,
+            model_dir,
+            resolved_backtest_id,
+            fallback_retain_rank_limit=fallback_retain_rank_limit,
+            rank_grace_days=rank_grace_days,
+            slippage_bps=slippage_bps,
+            order_fee=order_fee,
+        )
     evaluation = evaluate_candidate(
         config, spec, model_dir, result, resolved_backtest_id
     )
@@ -646,7 +638,7 @@ def run_backtest_pipeline(
         "backtest": result,
         "evaluation": evaluation,
         "artifactPath": str(target),
-        "reused": False,
+        "reused": reused,
     }
 
 
@@ -1465,4 +1457,4 @@ def _assert_task_success(
     )
 
 
-# AI_GENERATE_END----5-- ------------
+# AI_GENERATE_END-----5-- ------------

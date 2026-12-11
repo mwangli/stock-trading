@@ -1,4 +1,5 @@
-// AI_GENERATE_START -------
+// AI_GENERATE_START --------
+
 package com.stock.console.config;
 
 import org.springframework.boot.context.properties.ConfigurationProperties;
@@ -56,4 +57,4 @@ public record ConsoleProperties(
             long workflowTimeoutMinutes) {
     }
 }
-// AI_GENERATE_END -------
+// AI_GENERATE_END --------

@@ -1,12 +1,16 @@
-# AI_GENERATE_START--
+# AI_GENERATE_START---
 
 from __future__ import annotations
 
 from datetime import date
+import logging
 import os
 from typing import Any
 
 from stock_trading.config import AppConfig
+
+
+LOGGER = logging.getLogger(__name__)
 
 
 def execute(config: AppConfig, action: str, parameters: dict[str, Any]) -> dict[str, Any]:
@@ -44,6 +48,45 @@ def execute(config: AppConfig, action: str, parameters: dict[str, Any]) -> dict[
     if action == "model-rank":
         from stock_trading.research.workflows import rank_workflow
         return rank_workflow(config, selected, date.fromisoformat(value) if value else None)
+    if action == "model-research":
+        from stock_trading.market.workflows import collect_workflow, derive_workflow
+        from stock_trading.research.workflows import prepare_workflow, run_backtest_pipeline, run_training_pipeline
+
+        start, end = (date.fromisoformat(part) for part in parameters["date"].split(":"))
+        split = tuple(int(part) for part in parameters.get("split", "70:15:15").split(":"))
+        steps: dict[str, Any] = {}
+        result = {"name": parameters["name"].strip(), "modelId": selected.model_id, "steps": steps}
+        if parameters.get("collect", False):
+            LOGGER.info("RESEARCH_STEP collect START 采集所需行情")
+            collected = []
+            steps["collect"] = collected
+            for level in [1, 2] + ([3] if selected.data_level == "L3" else []):
+                item = collect_workflow(config, start, end, level=level)
+                collected.append(item)
+                if item.get("status") == "PARTIAL":
+                    return result | {"status": "PARTIAL"}
+            LOGGER.info("RESEARCH_STEP collect DONE 所需行情采集完成")
+        LOGGER.info("RESEARCH_STEP generate START 派生研究数据")
+        steps["generate"] = [
+            derive_workflow(config, start, end, level=level)
+            for level in [2] + ([3] if selected.data_level == "L3" else [])
+        ]
+        LOGGER.info("RESEARCH_STEP generate DONE 研究数据派生完成")
+        LOGGER.info("RESEARCH_STEP prepare START 准备所选模型样本")
+        steps["prepare"] = prepare_workflow(config, selected, start, end, force=force)
+        LOGGER.info("RESEARCH_STEP prepare DONE 所选模型样本准备完成")
+        LOGGER.info("RESEARCH_STEP train START 按研究范围和占比训练")
+        steps["train"] = run_training_pipeline(
+            config, selected, force=force, split=split, date_range=(start, end)
+        )
+        LOGGER.info("RESEARCH_STEP train DONE 模型训练完成")
+        LOGGER.info("RESEARCH_STEP backtest START 执行零费率毛收益回测")
+        steps["backtest"] = run_backtest_pipeline(
+            config, selected, force=force, capital=parameters.get("capital", 10000),
+            slippage_bps=0.0, order_fee=0.0,
+        )
+        LOGGER.info("RESEARCH_STEP backtest DONE 毛收益回测完成")
+        return result | {"backtest": steps["backtest"]}
     if action in {"model-train", "model-backtests", "model-stability"}:
         from stock_trading.research.workflows import run_backtest_pipeline, run_stability_evaluation, run_training_pipeline
         specs = (selected,) if parameters.get("model") else all_model_specs()
@@ -100,4 +143,4 @@ def execute(config: AppConfig, action: str, parameters: dict[str, Any]) -> dict[
         return import_package(config, parameters["packageId"])
     raise ValueError("不支持的命令")
 
-# AI_GENERATE_END--
+# AI_GENERATE_END---
