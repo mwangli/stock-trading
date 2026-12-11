@@ -1,0 +1,19 @@
+/* AI_GENERATE_START- */
+
+.command-workspace { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
+.command-workspace .ant-card { min-width: 0; }
+.command-inline-alert { margin-bottom: 16px; }
+.command-upload-card, .command-detail-card { margin-top: 16px; }
+.command-json, .command-log { margin: 0; padding: 12px; overflow: auto; max-height: 320px; white-space: pre-wrap; overflow-wrap: anywhere; border: 1px solid var(--border-color, #d9e2ee); border-radius: 8px; background: var(--panel-muted, #edf3fa); color: var(--text-primary, #172033); font: 12px/1.6 Consolas, monospace; width: 100%; box-sizing: border-box; }
+.command-log { max-height: 400px; }
+.command-workspace .command-selected-row > td { background: var(--brand-soft, #e8f1ff) !important; }
+.command-file-label { display: flex; flex-direction: column; gap: 8px; overflow-wrap: anywhere; }
+.command-file-label input { max-width: 100%; }
+.research-shell { max-width: 1600px; padding: 24px; margin: 0 auto; }
+.research-settings { margin-bottom: 16px; }
+@media (max-width: 767px) {
+  .command-workspace .ant-card-body { padding: 12px; }
+  .research-shell { padding: 12px; }
+}
+
+/* AI_GENERATE_END- */

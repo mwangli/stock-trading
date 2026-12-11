@@ -1,0 +1,35 @@
+// AI_GENERATE_START--------------------------------------
+
+import { Suspense, lazy } from 'react';
+import { BrowserRouter as Router } from 'react-router-dom';
+import { Spin } from 'antd';
+import { usePlatform } from './app/usePlatform';
+
+const DesktopApp = lazy(() => import('./desktop/DesktopApp'));
+const MobileApp = lazy(() => import('./mobile/MobileApp'));
+const DesktopResearchApp = lazy(() => import('./research/DesktopResearchApp'));
+
+const PageFallback = (
+  <div className="flex min-h-[200px] items-center justify-center">
+    <Spin size="large" />
+  </div>
+);
+
+function App() {
+  const platform = usePlatform();
+  const isLocalUiStyleDemo = import.meta.env.DEV && window.location.pathname === '/uiStyleDemos';
+  if (import.meta.env.VITE_APP_MODE === 'desktop') {
+    return <Suspense fallback={PageFallback}><DesktopResearchApp /></Suspense>;
+  }
+
+  return (
+    <Router>
+      <Suspense fallback={PageFallback}>
+        {platform === 'mobile' && !isLocalUiStyleDemo ? <MobileApp /> : <DesktopApp />}
+      </Suspense>
+    </Router>
+  );
+}
+
+export default App;
+// AI_GENERATE_END--------------------------------------

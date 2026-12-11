@@ -1,0 +1,11 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "desktop-research",
+      "runtimeExecutable": "npm",
+      "runtimeArgs": ["--prefix", "stock-web", "run", "dev:desktop"],
+      "port": 1420
+    }
+  ]
+}

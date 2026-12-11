@@ -1,0 +1,401 @@
+// AI_GENERATE_START----------------------------
+import './styles.css';
+import React, { useCallback, useEffect, useLayoutEffect, useRef } from 'react';
+import { Button, Input, Spin, Tag, message, type InputRef } from 'antd';
+import {
+  MessageOutlined,
+  SendOutlined,
+} from '@ant-design/icons';
+import { useAuth } from '@shared/auth/AuthContext';
+import { usePageHeader } from '../../layouts/PageHeaderContext';
+import { useAgentConversationStore, type AgentConversationMessage } from '@shared/store/agentConversationStore';
+import { getApiErrorMessage, readApiData, type ApiResponse } from '@shared/utils/api';
+import request from '@shared/utils/request';
+import AgentMarkdown from './AgentMarkdown';
+
+
+interface AgentSession {
+  sessionId: string;
+  title: string;
+  status: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+interface AgentSessionPayload {
+  id?: string;
+  sessionId?: string;
+  title?: string;
+  status?: string;
+  createdAt?: string;
+  updatedAt?: string;
+  created_at?: string;
+  updated_at?: string;
+}
+
+interface SessionListResponse {
+  items: AgentSessionPayload[];
+}
+
+interface AgentTask {
+  taskId: string;
+  sessionId: string;
+  status: string;
+  question: string;
+  resultSummary?: string;
+  evidenceSummary?: string;
+  evidenceRefs?: string;
+  uncertainty?: string;
+  errorMessage?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+interface SessionHistoryResponse {
+  session: AgentSession;
+  tasks: AgentTask[];
+}
+
+interface AgentHistoryMessage {
+  role: 'user' | 'assistant';
+  content: string;
+  evidenceRefs?: string | string[];
+  evidence_refs?: string;
+  createdAt?: string;
+  created_at?: string;
+}
+
+interface AgentChatResponse {
+  sessionId: string;
+  taskId?: string;
+  answer: string;
+  status?: string;
+  evidenceRefs: string[];
+  capabilities?: string[];
+  uncertainty?: string;
+  createdAt: string;
+}
+
+const DESKTOP_PROMPT_EXAMPLES = [
+  '今天上涨的股票有哪些？',
+  '当前持仓风险和剩余资金如何？',
+  '上个月收益如何，主要亏损来自哪里？',
+  'Model 模块是怎么设计的？',
+  '最近有哪些运行异常？',
+];
+
+const parseEvidenceRefs = (value?: string): string[] => {
+  if (!value) return [];
+  try {
+    const parsed: unknown = JSON.parse(value);
+    return Array.isArray(parsed) ? parsed.filter((item): item is string => typeof item === 'string') : [];
+  } catch {
+    return [];
+  }
+};
+
+const normalizeSession = (session: AgentSessionPayload): AgentSession | null => {
+  const sessionId = session.sessionId || session.id;
+  if (!sessionId) return null;
+  const createdAt = session.createdAt || session.created_at || new Date().toISOString();
+  return {
+    sessionId,
+    title: session.title || '新对话',
+    status: session.status || 'ACTIVE',
+    createdAt,
+    updatedAt: session.updatedAt || session.updated_at || createdAt,
+  };
+};
+
+const normalizeHistoryMessages = (history: AgentHistoryMessage[]): AgentConversationMessage[] => history.map((item) => ({
+  role: item.role,
+  content: item.content,
+  createdAt: item.createdAt || item.created_at,
+  evidenceRefs: Array.isArray(item.evidenceRefs)
+    ? item.evidenceRefs
+    : parseEvidenceRefs(item.evidenceRefs || item.evidence_refs),
+}));
+
+const formatMessageTime = (value?: string) => {
+  if (!value) return '';
+  if (/^\d{2}:\d{2}$/.test(value)) return value;
+  const date = new Date(value);
+  return Number.isNaN(date.getTime())
+    ? ''
+    : date.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false });
+};
+
+const statusColor = (status?: string) => {
+  if (status === 'COMPLETED' || status === 'SUCCEEDED') return 'success';
+  if (status === 'FAILED') return 'error';
+  if (status === 'DEGRADED' || status === 'NEEDS_REVIEW') return 'warning';
+  return 'processing';
+};
+
+const summarizeConversationTitle = (content: string): string => {
+  const normalized = content
+    .replace(/```[\s\S]*?```/g, ' ')
+    .replace(/`([^`]*)`/g, '$1')
+    .replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1')
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
+    .replace(/^\s{0,3}(?:#{1,6}|>|[-*+]\s|\d+[.)]\s)\s*/gm, '')
+    .replace(/[*_~]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!normalized) return '新对话';
+  const firstSentence = normalized.match(/^.*?[。！？!?]/)?.[0]?.trim() || normalized;
+  const characters = Array.from(firstSentence);
+  return characters.length > 28 ? `${characters.slice(0, 28).join('')}…` : firstSentence;
+};
+
+const AgentConversation: React.FC = () => {
+  usePageHeader('全额成本 · 智能问答');
+  const { user } = useAuth();
+  const ownerId = String(user?.id ?? 'anonymous');
+  const inputRef = useRef<InputRef>(null);
+  const restoredOwnerRef = useRef<string | null>(null);
+
+  const storeOwnerId = useAgentConversationStore((state) => state.ownerId);
+  const sessionId = useAgentConversationStore((state) => state.sessionId);
+  const question = useAgentConversationStore((state) => state.question);
+  const messages = useAgentConversationStore((state) => state.messages);
+  const loading = useAgentConversationStore((state) => state.loading);
+  const activateOwner = useAgentConversationStore((state) => state.activateOwner);
+  const setSessionId = useAgentConversationStore((state) => state.setSessionId);
+  const setQuestion = useAgentConversationStore((state) => state.setQuestion);
+  const appendMessage = useAgentConversationStore((state) => state.appendMessage);
+  const setLoading = useAgentConversationStore((state) => state.setLoading);
+  const replaceConversation = useAgentConversationStore((state) => state.replaceConversation);
+
+  useLayoutEffect(() => {
+    activateOwner(ownerId);
+  }, [activateOwner, ownerId]);
+
+  const toMessages = useCallback((tasks: AgentTask[]): AgentConversationMessage[] => tasks.flatMap((task) => {
+    const assistantContent = task.resultSummary || task.errorMessage
+      || (['RUNNING', 'WAITING_MODEL', 'WAITING_TOOL', 'CREATED'].includes(task.status)
+        ? '任务仍在处理中。' : '任务未返回可展示结果。');
+    return [
+      { role: 'user' as const, content: task.question, taskId: task.taskId, createdAt: task.createdAt },
+      {
+        role: 'assistant' as const,
+        content: assistantContent,
+        taskId: task.taskId,
+        status: task.status,
+        createdAt: task.updatedAt,
+        evidenceSummary: task.evidenceSummary,
+        evidenceRefs: parseEvidenceRefs(task.evidenceRefs),
+        uncertainty: task.uncertainty,
+      },
+    ];
+  }), []);
+
+  const loadHistory = useCallback(async (targetSessionId: string) => {
+    try {
+      const response = await request.get(`/agent/sessions/${targetSessionId}/history`) as ApiResponse<SessionHistoryResponse | AgentHistoryMessage[]>;
+      const history = readApiData(response, '读取会话历史失败');
+      if (Array.isArray(history)) {
+        replaceConversation(ownerId, targetSessionId, normalizeHistoryMessages(history));
+      } else {
+        replaceConversation(ownerId, history.session.sessionId, toMessages(history.tasks));
+      }
+    } catch (cause) {
+      message.error(getApiErrorMessage(cause, '读取会话历史失败'));
+    }
+  }, [ownerId, replaceConversation, toMessages]);
+
+  const restoreConversation = useCallback(async () => {
+    if (storeOwnerId !== ownerId) return;
+    if (restoredOwnerRef.current === ownerId) return;
+    restoredOwnerRef.current = ownerId;
+    try {
+      const response = await request.get('/agent/sessions') as ApiResponse<SessionListResponse | AgentSessionPayload[]>;
+      const data = readApiData(response, '读取会话列表失败');
+      const rawSessions = Array.isArray(data) ? data : data.items ?? [];
+      const sessions = rawSessions
+        .map(normalizeSession)
+        .filter((item): item is AgentSession => item !== null);
+      const preferred = sessions.find((item) => item.sessionId === sessionId) ?? sessions[0];
+      if (preferred) {
+        await loadHistory(preferred.sessionId);
+      }
+    } catch (cause) {
+      message.error(getApiErrorMessage(cause, '读取会话列表失败'));
+    }
+  }, [loadHistory, ownerId, sessionId, storeOwnerId]);
+
+  useEffect(() => {
+    void restoreConversation();
+  }, [restoreConversation]);
+
+  const createSession = async (initialQuestion: string): Promise<string | null> => {
+    try {
+      const response = await request.post('/agent/sessions', {
+        title: summarizeConversationTitle(initialQuestion),
+      }) as ApiResponse<AgentSessionPayload>;
+      const created = normalizeSession(readApiData(response, '创建 Agent 会话失败'));
+      if (!created) throw new Error('创建 Agent 会话失败');
+      setSessionId(ownerId, created.sessionId);
+      return created.sessionId;
+    } catch (cause) {
+      message.error(getApiErrorMessage(cause, '创建 Agent 会话失败'));
+      return null;
+    }
+  };
+
+  const askAgent = async () => {
+    const normalizedQuestion = question.trim();
+    if (!normalizedQuestion || loading) return;
+    const activeSessionId = sessionId || await createSession(normalizedQuestion);
+    if (!activeSessionId) return;
+    appendMessage(ownerId, { role: 'user', content: normalizedQuestion, createdAt: new Date().toISOString() });
+    setQuestion(ownerId, '');
+    setLoading(ownerId, true);
+    try {
+      const response = await request.post('/agent/chat', {
+        sessionId: activeSessionId,
+        question: normalizedQuestion,
+        resource: 'mobile',
+      }) as ApiResponse<AgentChatResponse>;
+      const result = readApiData(response, 'Agent 分析失败');
+      appendMessage(ownerId, {
+        role: 'assistant',
+        content: result.answer || 'Agent 未返回可展示结果。',
+        taskId: result.taskId,
+        status: result.status,
+        createdAt: result.createdAt,
+        evidenceRefs: result.evidenceRefs,
+        capabilities: result.capabilities,
+        uncertainty: result.uncertainty,
+      });
+    } catch (cause) {
+      appendMessage(ownerId, {
+        role: 'assistant',
+        content: getApiErrorMessage(cause, 'Agent 分析失败'),
+        status: 'FAILED',
+        createdAt: new Date().toISOString(),
+      });
+    } finally {
+      setLoading(ownerId, false);
+    }
+  };
+
+  const submit = () => askAgent();
+
+
+  return (
+    <div className="app-page agent-conversation-page min-h-0">
+      <div className="agent-conversation-layout">
+        <main className="agent-panel agent-chat-panel flex min-h-0 flex-col border border-slate-200 bg-white dark:border-slate-700 dark:bg-slate-900">
+          <div className="agent-message-scroll min-h-[360px] flex-1 overflow-y-auto px-5 py-5">
+            {messages.length === 0 ? (
+              <div className="agent-empty-state flex h-full min-h-[320px] flex-col items-center justify-center text-center">
+                <MessageOutlined className="text-3xl text-[var(--text-muted)]" />
+                <div className="mt-3 text-sm text-slate-500">发送消息开始新对话</div>
+              </div>
+            ) : (
+              <div className="agent-message-list space-y-4">
+                {messages.map((item, index) => (
+                  <div key={`${item.taskId ?? index}-${item.role}`} className={`flex ${item.role === 'user' ? 'justify-end' : 'justify-start'}`}>
+                    <div className={`agent-message-bubble ${item.role === 'user' ? 'agent-message-user' : 'agent-message-assistant'} max-w-[84%] border px-4 py-3 ${
+                      item.role === 'user'
+                        ? 'border-blue-600 bg-blue-600 text-white'
+                        : 'border-slate-200 bg-slate-50 text-slate-800 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100'
+                    }`}>
+                      <div className="agent-message-meta mb-2 flex flex-wrap items-center gap-2 text-xs">
+                        <strong>{item.role === 'user' ? '当前用户' : '策略 Agent'}</strong>
+                        {item.status && <Tag color={statusColor(item.status)}>{item.status}</Tag>}
+                        {item.createdAt && <span className={item.role === 'user' ? 'text-blue-100' : 'text-slate-500'}>{formatMessageTime(item.createdAt)}</span>}
+                      </div>
+                      {item.role === 'assistant' ? (
+                        <AgentMarkdown content={item.content} />
+                      ) : (
+                        <div className="whitespace-pre-wrap text-sm leading-6">{item.content}</div>
+                      )}
+                      {item.uncertainty && (
+                        <div className="mt-3 border-t border-current/20 pt-2 text-xs leading-5">不确定性：{item.uncertainty}</div>
+                      )}
+                      {item.role === 'assistant' && ((item.evidenceRefs?.length ?? 0) > 0
+                        || (item.capabilities?.length ?? 0) > 0 || item.evidenceSummary) && (
+                        <details className="mt-3 text-xs">
+                          <summary className="cursor-pointer font-medium">查看证据摘要</summary>
+                          {item.evidenceSummary && <AgentMarkdown content={item.evidenceSummary} compact />}
+                          {(item.capabilities?.length ?? 0) > 0 && <div className="mt-2 break-all text-slate-500">使用能力：{item.capabilities?.join('、')}</div>}
+                          {(item.evidenceRefs?.length ?? 0) > 0 && <div className="mt-2 break-all text-slate-500">证据编号：{item.evidenceRefs?.join('、')}</div>}
+                        </details>
+                      )}
+                    </div>
+                  </div>
+                ))}
+                {loading && (
+                  <div className="flex justify-start">
+                    <div className="agent-message-bubble border border-slate-200 bg-slate-50 px-4 py-3 text-sm text-slate-600 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300">
+                      <Spin size="small" /> <span className="ml-2">正在读取证据并生成回答</span>
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+
+          <footer className="agent-composer border-t border-slate-200 p-4 dark:border-slate-700">
+            <div className="agent-composer-row flex items-end gap-3">
+              <Input.TextArea
+                className="agent-question-input"
+                ref={inputRef}
+                value={question}
+                onChange={(event) => setQuestion(ownerId, event.target.value)}
+                autoSize={{ minRows: 1, maxRows: 4 }}
+                onPressEnter={(event) => {
+                  if (!event.shiftKey) {
+                    event.preventDefault();
+                    void submit();
+                  }
+                }}
+                placeholder="输入问题"
+              />
+              <Button
+                className="agent-send-button"
+                type="primary"
+                icon={<SendOutlined />}
+                loading={loading}
+                disabled={!question.trim()}
+                onClick={() => void submit()}
+              >
+                发送
+              </Button>
+            </div>
+          </footer>
+        </main>
+
+        <aside className="agent-example-rail">
+          <section className="agent-panel agent-example-panel border border-slate-200 bg-white dark:border-slate-700 dark:bg-slate-900">
+            <header className="border-b border-slate-200 px-4 py-4 dark:border-slate-700">
+              <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">问题示例</h2>
+            </header>
+            <div className="agent-example-list">
+              {DESKTOP_PROMPT_EXAMPLES.map((prompt) => (
+                <button
+                  key={prompt}
+                  type="button"
+                  className="agent-example-item"
+                  onClick={() => {
+                    setQuestion(ownerId, prompt);
+                    inputRef.current?.focus();
+                  }}
+                >
+                  <MessageOutlined aria-hidden="true" />
+                  <span>{prompt}</span>
+                </button>
+              ))}
+            </div>
+          </section>
+        </aside>
+
+      </div>
+    </div>
+  );
+};
+
+export default AgentConversation;
+// AI_GENERATE_END----------------------------

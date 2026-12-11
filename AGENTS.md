@@ -1,5 +1,6 @@
-<!-- AI_GENERATE_START----------------------------------------------------------------------------------------------- -->
-# AGENTS.md - 纯 Python T+1 自动交易项目规范
+<!-- AI_GENERATE_START------------------------------------------------------------------------------------------------ -->
+
+# AGENTS.md - 四模块 T+1 研究与交易项目规范
 
 ##
 优先使用 cmd.exe 不使用 powershell
@@ -35,7 +36,7 @@ BaoStock 数据 → Parquet/Qlib → Alpha158 + LightGBM
 
 首要原则：
 
-1. 最少组件、单一权威路径，不恢复 Java、React、Quartz、Agent、MySQL 或 MongoDB 双轨。
+1. 最少组件、单一权威路径：`stock-core` 是唯一 Python 业务核心；`stock-server` 只负责认证、查询与受限命令调用；`stock-web` 提供操作和可视化；`stock-desktop` 复用 Web 研究界面并调用本地 Python，不恢复 Java 交易引擎、Quartz、MySQL 或 MongoDB 双轨。
 2. 模型输出只负责候选排名，确定性 Python 逻辑根据资金、持仓、T+1 和价格范围生成订单。
 3. 券商判断订单是否接受；本地不设置真实交易开关、人工准入或重复风控门禁，为每次实时委托尝试生成独立 `clientOrderId`，防止同一尝试重复提交并完整记录券商结果。
 4. 账号、密码、Token、股东账号和签名参数统一放在项目根目录的 `*.env` 中；Windows 使用源码根目录，Linux 使用 `$HOME/stock-trading`。密钥不写日志、文档、SQLite 或版本库。
@@ -44,13 +45,19 @@ BaoStock 数据 → Parquet/Qlib → Alpha158 + LightGBM
 
 ```text
 stock-trading4/
-├── pyproject.toml
-├── src/stock_trading/
-│   ├── market/           # BaoStock、行情模型、质量审计和 Parquet
-│   ├── research/         # Qlib、标签、训练、推理和回测
-│   ├── broker/           # ZX 券商 HTTP、验证码、解析与协议模型
-│   ├── state/            # SQLite 权威状态
-│   └── trading/          # 目标选择、实时执行、结果同步与绩效
+├── stock-core/
+│   ├── pyproject.toml       # Python 依赖与 CLI
+│   └── src/stock_trading/
+│       ├── market/         # 行情、质量审计和 Parquet
+│       ├── research/       # Qlib、训练、推理和回测
+│       ├── broker/         # 已验证的券商协议
+│       ├── state/          # SQLite 权威状态
+│       ├── trading/        # 实时执行、结果同步与绩效
+│       └── runtime/        # 固定命令、任务与内网适配
+├── stock-server/            # Java 认证、只读查询和任务调用
+├── stock-web/               # 共享 React 界面
+├── stock-desktop/           # Windows Tauri 研究薄壳
+├── docker-compose.yml       # 仅部署 Web、Java、Python 三个容器
 ├── data/                 # 本地数据、Qlib、模型制品和 SQLite，不提交
 ├── .tmp/                 # 临时验证文件，不提交
 └── README.md
@@ -58,10 +65,15 @@ stock-trading4/
 
 ## Python 规范
 
-- Python 版本为 `3.11` 至 `3.13`，依赖以 `pyproject.toml` 为唯一事实源。
+- Python 版本为 `3.11` 至 `3.12`，依赖以 `stock-core/pyproject.toml` 为唯一事实源，镜像使用 `stock-core/uv.lock` 安装。
 - 使用类型标注、`dataclass`、`Decimal`、`date/datetime` 和结构化 DTO；资金、价格、数量不得用无约束字符串表达。
 - `market` 负责外部行情和不可变原始事实；`research` 负责研究制品；`broker` 只负责已验证协议；`state` 负责持久化；`trading` 负责编排和安全边界。
-- 不增加 Web 页面、REST 服务、消息队列、数据库服务、工作流引擎或独立模型服务，除非现有 CLI + SQLite 方案有明确且已验证的能力缺口。
+- 不增加消息队列、数据库服务、工作流引擎或独立模型服务；跨容器调用仅使用 Python 固定业务命令内网接口，禁止任意 Shell、Docker socket 和 Java 重写业务规则。
+- `master` 是统一主维护与发布来源分支；四模块独立构建，不因页面修改自动重启交易容器。
+- 本地负责研究、训练、回测和导出模型包；服务器只负责选定模型的增量数据、推理排名、交易、结算和重训请求，不开放远程训练和回测。
+- Web 写接口必须认证并校验 CSRF；Python 内网接口使用独立凭据，只由 Python 写 SQLite，Java 数据挂载只读。
+- Windows 桌面端不运行 Java 或本地 HTTP 服务，通过受限进程调用相同 Python 核心；研究数据与线上状态分开，不上传本地 SQLite。
+- `STOCK_TRADING_HOME` 显式指定运行根目录；模型包在执行边界切换，线上已有行情、订单和持仓关联不得覆盖。
 - 新增或修改 Python 文件必须保持首尾 `AI_GENERATE_START/END` 标记并递增计数；格式敏感文件不添加标记。
 
 ## 数据与状态
@@ -95,14 +107,14 @@ stock-trading4/
 ## 调度边界
 
 - 项目不内置调度框架。统一使用操作系统 `cron` 调用幂等 CLI。
-- 上午入口：`stock-sell`，只处理上海时区当天交易。
-- 下午入口：`stock-buy`，按完整横截面排名依次筛选，只处理上海时区当天交易。
-- 收盘后按 `stock-collect`、`stock-prepare`、`stock-rank` 顺序更新原始数据、Qlib 和排名，再依次调用 `stock-order` 和 `stock-review`；模型重训由 SQLite 训练请求和确定性策略触发，不按固定每日 Cron 训练。
+- 上午入口：`stock trade-sell`，只处理上海时区当天交易。
+- 下午入口：`stock trade-buy`，按完整横截面排名依次筛选，只处理上海时区当天交易。
+- 收盘后由 `stock after-close` 串行执行数据采集、派生、准备和排名；`stock order-review` 依次同步券商事实与评价已实现收益。线上入口统一提交到 Python 执行器，重训请求留给本地研究处理。
 - 操作系统只负责按时调用命令，券商负责交易时间、资金、权限及订单合法性的最终判断。
 
 ## 说明与验证
 
 - 根 `README.md` 是项目架构、运行方式、交易边界和验证状态的唯一说明文档，不再维护独立文档目录。
-- 项目不保留正式测试目录；临时测试放 `.tmp/`。未获授权时只执行引用扫描、语法级人工检查、差异检查、编码检查和敏感信息扫描。
+- Python 不新增正式测试目录；临时测试放根 `.tmp/`，其他模块保留导入的既有验证源码。未经当前请求明确授权，不运行任何模块的测试或构建，仅执行引用扫描、语法级人工检查、差异检查、编码检查和敏感信息扫描。
 - 汇报时必须区分源码检查、测试、运行验证和真实交易验证，历史结论仅在 README 明确保留时继续有效。
-<!-- AI_GENERATE_END----------------------------------------------------------------------------------------------- -->
+<!-- AI_GENERATE_END------------------------------------------------------------------------------------------------ -->

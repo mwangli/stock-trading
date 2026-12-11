@@ -1,0 +1,90 @@
+name: stock-trading
+
+x-service: &service
+  restart: unless-stopped
+  security_opt: ["no-new-privileges:true"]
+  logging:
+    driver: local
+    options:
+      max-size: "20m"
+      max-file: "5"
+
+services:
+  stock-web:
+    <<: *service
+    image: ${STOCK_WEB_IMAGE:-stock-web:local}
+    build:
+      context: .
+      dockerfile: stock-web/Dockerfile
+    ports:
+      - "${STOCK_WEB_BIND:-127.0.0.1}:${STOCK_WEB_PORT:-8088}:80"
+    depends_on:
+      stock-server:
+        condition: service_healthy
+    networks: [console]
+    mem_limit: 256m
+
+  stock-server:
+    <<: *service
+    image: ${STOCK_SERVER_IMAGE:-stock-server:local}
+    build:
+      context: .
+      dockerfile: stock-server/Dockerfile
+    environment:
+      SPRING_PROFILES_ACTIVE: prod
+      CONSOLE_USERNAME: ${CONSOLE_USERNAME:-admin}
+      CONSOLE_PASSWORD_HASH: ${CONSOLE_PASSWORD_HASH:?Configure CONSOLE_PASSWORD_HASH in the root environment}
+      CONSOLE_COOKIE_SECURE: ${CONSOLE_COOKIE_SECURE:-false}
+      STOCK_TRADING_DATA_DIR: /runtime/data
+      STOCK_TASK_LOG: /runtime/data/logs/stock-trading.log
+      STOCK_DOCUMENT_ROOTS: /app/documents/README.md
+      STOCK_CORE_URL: http://stock-core:8765
+      STOCK_CORE_TOKEN: ${STOCK_CORE_TOKEN:?Configure STOCK_CORE_TOKEN in the root environment}
+      AGENT_ENABLED: "false"
+      GITHUB_AGENT_ENABLED: "false"
+      GITHUB_BRANCH: master
+      JAVA_TOOL_OPTIONS: -Xms128m -Xmx512m -Duser.timezone=Asia/Shanghai
+    volumes:
+      - ${STOCK_DATA_DIR:-./data}:/runtime/data:ro
+    depends_on:
+      stock-core:
+        condition: service_healthy
+    networks: [console, core]
+    mem_limit: 768m
+    healthcheck:
+      test: ["CMD-SHELL", "bash -c 'echo > /dev/tcp/127.0.0.1/8080'"]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+
+  stock-core:
+    <<: *service
+    image: ${STOCK_CORE_IMAGE:-stock-core:local}
+    build:
+      context: .
+      dockerfile: stock-core/Dockerfile
+    env_file:
+      - ${STOCK_ENV_FILE:-.env}
+    environment:
+      STOCK_TRADING_HOME: /runtime
+      STOCK_CORE_MODE: server
+      STOCK_CORE_TOKEN: ${STOCK_CORE_TOKEN:?Configure STOCK_CORE_TOKEN in the root environment}
+      TZ: Asia/Shanghai
+    volumes:
+      - ${STOCK_DATA_DIR:-./data}:/runtime/data
+    networks: [core, market]
+    mem_limit: ${STOCK_CORE_MEMORY:-4g}
+    stop_grace_period: 90s
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8765/health', timeout=3).close()"]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+
+networks:
+  console:
+  core:
+    internal: true
+  market:

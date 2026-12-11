@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "research-window",
+  "description": "Local research window without shell, filesystem or remote IPC permissions",
+  "windows": ["main"],
+  "permissions": ["core:default"]
+}

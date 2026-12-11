@@ -56,16 +56,12 @@ extract_managed_cron() {
 
 run_scheduled() {
   exec > /dev/null 2>> "${LOG:?}"
-  exec 9> "${LOCK:?}"
-  flock -w 120 9
-
   cd "${PROJECT_DIR:?}"
-  local command_spec command_name
+  local command_spec
   local -a command_parts
   for command_spec in "$@"; do
     read -r -a command_parts <<< "$command_spec"
-    command_name="${command_parts[0]:?}"
-    "$PROJECT_DIR/venv/bin/$command_name" "${command_parts[@]:1}"
+    docker compose --project-directory "$PROJECT_DIR" exec -T stock-core "${command_parts[@]}"
   done
 }
 

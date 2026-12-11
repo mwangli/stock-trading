@@ -1,0 +1,17 @@
+.git/
+.idea/
+.venv/
+**/__pycache__/
+**/*.pyc
+.tmp/
+data/
+graft/
+*.env
+*.iml
+**/node_modules/
+**/target/
+**/build/
+**/dist/
+**/.vite/
+**/.docusaurus/
+*.log

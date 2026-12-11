@@ -1,8 +1,12 @@
 # Local secrets
 /*.env
+.env.*
+!*.env.example
+!/.env.demo
 *.env.local
 
 # Python
+node_modules/
 .venv/
 **/__pycache__/
 *.py[cod]
