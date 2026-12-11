@@ -1,4 +1,5 @@
-# AI_GENERATE_START----------------- ------------------------------------------------------------------------------
+# AI_GENERATE_START------------------ ------------------------------------------------------------------------------
+
 from __future__ import annotations
 
 import hashlib
@@ -19,6 +20,7 @@ from stock_trading.state.database import (
 from stock_trading.market.domain import shift_trade_date
 from stock_trading.config import TRADING_TIME_CONTRACT
 from stock_trading.research.config import RANKING_CONTRACT_VERSION
+from stock_trading.performance import RealizedProfit, monthly_realized_performance
 
 SHANGHAI_ZONE = ZoneInfo("Asia/Shanghai")
 
@@ -475,7 +477,7 @@ class StateStore(SQLiteStateDatabase):
                 ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
                     (SELECT model_version_id FROM order_attempt WHERE business_date = ? AND broker_order_id = ? ORDER BY created_at DESC LIMIT 1),
                     (SELECT prediction_date FROM order_attempt WHERE business_date = ? AND broker_order_id = ? ORDER BY created_at DESC LIMIT 1),
-                    ?, 'FILLED', ?, ?, ?)
+                    ?, ?, ?, ?, ?)
                 ON CONFLICT(trade_date, broker_order_id) DO UPDATE SET
                     instrument = excluded.instrument,
                     stock_name = excluded.stock_name,
@@ -488,6 +490,7 @@ class StateStore(SQLiteStateDatabase):
                     model_version_id = COALESCE(broker_order.model_version_id, excluded.model_version_id),
                     prediction_date = COALESCE(broker_order.prediction_date, excluded.prediction_date),
                     raw_status = excluded.raw_status,
+                    status = excluded.status,
                     order_time = excluded.order_time,
                     updated_at = excluded.updated_at
                 """,
@@ -499,7 +502,7 @@ class StateStore(SQLiteStateDatabase):
                         int(order.order_quantity), float(order.average_fill_price),
                         int(order.filled_quantity), order.order_time.date().isoformat(),
                         str(order.order_id), order.order_time.date().isoformat(),
-                        str(order.order_id), order.raw_status,
+                        str(order.order_id), order.raw_status, order.status,
                         order.order_time.isoformat(), now, now,
                     )
                     for order in orders
@@ -1293,33 +1296,49 @@ class StateStore(SQLiteStateDatabase):
     def recent_monthly_realized_performance(
         self, model_id: str, business_date: date, limit: int
     ) -> list[dict[str, Any]]:
-        """按卖出月份汇总最近的已实现闭环，费用字段保留但不影响毛收益。"""
         self.initialize()
+        model_version_id = self.latest_model_version_id(model_id)
+        if model_version_id is None:
+            return []
+        end_date = business_date.replace(day=1) - timedelta(days=1)
         with self._connect() as connection:
+            start = connection.execute(
+                """
+                SELECT MIN(trade_date) FROM broker_order
+                WHERE model_version_id = ? AND direction = 'BUY'
+                  AND filled_quantity > 0
+                """,
+                (model_version_id,),
+            ).fetchone()[0]
             rows = connection.execute(
                 """
-                WITH monthly AS (
-                    SELECT
-                        substr(sell_date, 1, 7) AS business_month,
-                        COUNT(*) AS trade_count,
-                        SUM(gross_profit) AS gross_profit,
-                        SUM(net_profit) AS net_profit,
-                        SUM(buy_fee) + SUM(sell_fee) AS total_fees,
-                        SUM(gross_profit) / NULLIF(SUM(cost_basis), 0) AS gross_return,
-                        SUM(net_profit) / NULLIF(SUM(cost_basis) + SUM(buy_fee), 0)
-                            AS net_return
-                    FROM realized_trade rt
-                    JOIN model_version mv ON mv.id = rt.model_version_id
-                    WHERE mv.model_id = ?
-                      AND substr(rt.sell_date, 1, 7) < substr(?, 1, 7)
-                    GROUP BY substr(sell_date, 1, 7)
-                    ORDER BY business_month DESC LIMIT ?
-                )
-                SELECT * FROM monthly ORDER BY business_month
+                SELECT sell_date, gross_profit, net_profit, cost_basis, buy_fee
+                FROM realized_trade
+                WHERE model_version_id = ? AND sell_date <= ?
+                ORDER BY sell_date, trade_key
                 """,
-                (model_id, business_date.isoformat(), max(1, limit)),
+                (model_version_id, end_date.isoformat()),
             ).fetchall()
-        return [dict(row) for row in rows]
+        if start is None:
+            return []
+        months = monthly_realized_performance(
+            [
+                RealizedProfit(
+                    sell_date=date.fromisoformat(str(row["sell_date"])),
+                    gross_profit=Decimal(str(row["gross_profit"])),
+                    net_profit=Decimal(str(row["net_profit"])),
+                    cost_basis=Decimal(str(row["cost_basis"])),
+                    buy_fees=Decimal(str(row["buy_fee"])),
+                )
+                for row in rows
+            ],
+            date.fromisoformat(str(start)),
+            end_date,
+        )
+        return [
+            {**row, "modelVersionId": model_version_id}
+            for row in months[-max(1, limit):]
+        ]
 
     def save_model_evaluation(
         self,
@@ -1805,4 +1824,4 @@ def _research_result_row(row: sqlite3.Row) -> dict[str, Any]:
     return payload
 
 
-# AI_GENERATE_END----------------- ------------------------------------------------------------------------------
+# AI_GENERATE_END------------------ ------------------------------------------------------------------------------

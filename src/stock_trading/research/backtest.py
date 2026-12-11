@@ -1,4 +1,5 @@
-# AI_GENERATE_START-----10-------------- -------------------------------
+# AI_GENERATE_START-----11-------------- -------------------------------
+
 from __future__ import annotations
 
 import json
@@ -20,6 +21,11 @@ from stock_trading.market.transform import (
     require_window_contract,
 )
 from stock_trading.research.config import ModelSpec, trading_time_contract
+from stock_trading.performance import (
+    PERFORMANCE_CONTRACT_VERSION,
+    RealizedProfit,
+    monthly_realized_performance,
+)
 from stock_trading.utils.logging_utils import set_log_context, should_log_progress
 
 
@@ -712,6 +718,7 @@ class PortfolioBacktester:
         return {
             "config": asdict(self._config),
             "timeContractVersion": TRADING_TIME_CONTRACT,
+            "performanceContractVersion": PERFORMANCE_CONTRACT_VERSION,
             "timeContract": trading_time_contract(self._model_spec),
             "simulationType": "window-vwap-benchmark",
             "sameDayRebuyAllowed": False,
@@ -759,46 +766,32 @@ class PortfolioBacktester:
     ) -> list[dict[str, object]]:
         if not equity_rows:
             return []
-        trade_frame = pd.DataFrame.from_records(trades)
-        if not trade_frame.empty:
-            trade_frame["month"] = pd.to_datetime(trade_frame["sellDate"]).dt.to_period("M")
-        first_month = pd.Timestamp(equity_rows[0]["tradeDate"]).to_period("M")
-        last_month = pd.Timestamp(equity_rows[-1]["tradeDate"]).to_period("M")
-        gross_start_equity = self._config.initial_cash
-        net_start_equity = self._config.initial_cash
-        rows: list[dict[str, object]] = []
-        for month in pd.period_range(first_month, last_month, freq="M"):
-            month_trades = (
-                trade_frame.loc[trade_frame["month"] == month]
-                if not trade_frame.empty
-                else trade_frame
-            )
-            gross_profit = float(month_trades["grossPnl"].sum()) if not month_trades.empty else 0.0
-            net_profit = float(month_trades["netPnl"].sum()) if not month_trades.empty else 0.0
-            closed_trades = len(month_trades)
-            wins = (
-                int((pd.to_numeric(month_trades["grossPnl"]) > 0).sum())
-                if closed_trades
-                else 0
-            )
-            rows.append(
-                {
-                    "month": str(month),
-                    "startGrossEquity": _money(gross_start_equity),
-                    "grossProfit": _money(gross_profit),
-                    "grossReturn": gross_profit / gross_start_equity,
-                    "endGrossEquity": _money(gross_start_equity + gross_profit),
-                    "startNetEquity": _money(net_start_equity),
-                    "netProfit": _money(net_profit),
-                    "netReturn": net_profit / net_start_equity,
-                    "endNetEquity": _money(net_start_equity + net_profit),
-                    "closedTrades": closed_trades,
-                    "winRate": wins / closed_trades if closed_trades else 0.0,
-                }
-            )
-            gross_start_equity += gross_profit
-            net_start_equity += net_profit
-        return rows
+        start_date = date.fromisoformat(str(equity_rows[0]["tradeDate"]))
+        end_date = date.fromisoformat(str(equity_rows[-1]["tradeDate"]))
+        first_index = int(self._calendar.get_indexer([pd.Timestamp(start_date)])[0])
+        last_index = int(self._calendar.get_indexer([pd.Timestamp(end_date)])[0])
+        if first_index > 0 and self._calendar[first_index - 1].month != start_date.month:
+            start_date = start_date.replace(day=1)
+        if (
+            last_index + 1 < len(self._calendar)
+            and self._calendar[last_index + 1].month != end_date.month
+        ):
+            end_date = (pd.Timestamp(end_date) + pd.offsets.MonthEnd(0)).date()
+        return monthly_realized_performance(
+            [
+                RealizedProfit(
+                    sell_date=date.fromisoformat(str(trade["sellDate"])),
+                    gross_profit=Decimal(str(trade["grossPnl"])),
+                    net_profit=Decimal(str(trade["netPnl"])),
+                    cost_basis=Decimal(str(trade["buyNotional"])),
+                    buy_fees=Decimal(str(trade["buyFees"])),
+                )
+                for trade in trades
+            ],
+            start_date,
+            end_date,
+            Decimal(str(self._config.initial_cash)),
+        )
 
 
 def run_portfolio_backtest(
@@ -926,8 +919,12 @@ def _money(value: float) -> float:
 def _monthly_return_stability(
     monthly_performance: list[dict[str, object]],
 ) -> dict[str, object]:
+    monthly_performance = [
+        row for row in monthly_performance
+        if row.get("complete") and row.get("realizedGrossMonthlyReturn") is not None
+    ]
     returns = pd.Series(
-        [float(row["grossReturn"]) for row in monthly_performance],
+        [float(row["realizedGrossMonthlyReturn"]) for row in monthly_performance],
         dtype="float64",
     )
     if returns.empty:
@@ -1010,6 +1007,7 @@ def backtest_artifact_valid(
     optimization_config = summary.get("optimizationConfig")
     if (
         summary.get("timeContractVersion") != TRADING_TIME_CONTRACT
+        or summary.get("performanceContractVersion") != PERFORMANCE_CONTRACT_VERSION
         or summary.get("simulationType") != "window-vwap-benchmark"
         or summary.get("sameDayRebuyAllowed") is not False
         or summary.get("rankingSource") != "FULL_CROSS_SECTIONAL_RANK"
@@ -1087,4 +1085,4 @@ def read_backtest_summary(directory: Path) -> dict[str, object]:
     """读取模型回测摘要。"""
     return json.loads((directory / "summary.json").read_text(encoding="utf-8"))
 
-# AI_GENERATE_END-----10-------------- -------------------------------
+# AI_GENERATE_END-----11-------------- -------------------------------

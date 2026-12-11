@@ -1,4 +1,5 @@
-# AI_GENERATE_START------ ----------
+# AI_GENERATE_START------- ----------
+
 from __future__ import annotations
 
 import json
@@ -278,8 +279,7 @@ def _valid_orders(
 
 def _is_valid_order(order: BrokerOrder) -> bool:
     return (
-        order.status == "FILLED"
-        and bool(str(order.order_id or "").strip())
+        bool(str(order.order_id or "").strip())
         and bool(str(order.stock_code or "").strip())
         and order.direction in {"BUY", "SELL"}
         and order.order_time is not None
@@ -326,7 +326,7 @@ class RealizedProfitService:
 
 
 class ModelReviewService:
-    """根据已实现月度毛收益判断模型是否继续使用或重新训练。"""
+    """按制品观测已实现收益，不以成交成本收益率替代策略本金收益率。"""
 
     def __init__(self, config: AppConfig, state_store: StateStore) -> None:
         self._config = config
@@ -339,62 +339,15 @@ class ModelReviewService:
         rows = self._state_store.recent_monthly_realized_performance(
             model_id, business_date, window_observations
         )
-        observations = len(rows)
-        positive_period_ratio: float | None = None
-        total_gross_return: float | None = None
-        total_net_return: float | None = None
-        max_drawdown: float | None = None
-        closed_trades = sum(int(row.get("trade_count") or 0) for row in rows)
-        decision = "WARMUP"
-        reason = (
-            f"有效已实现收益月份 {observations}/{window_observations}；"
-            f"闭合交易 {closed_trades}/{self._config.model_min_closed_trades}"
+        complete_rows = [row for row in rows if row["complete"]]
+        observations = len(complete_rows)
+        positive_period_ratio = (
+            sum(float(row["grossProfit"]) > 0 for row in complete_rows) / observations
+            if complete_rows
+            else None
         )
-        if rows:
-            gross_returns = [float(row["gross_return"]) for row in rows]
-            net_returns = [float(row["net_return"]) for row in rows]
-            positive_period_ratio = sum(value > 0 for value in gross_returns) / observations
-            total_gross_return = _compound_return(gross_returns)
-            total_net_return = _compound_return(net_returns)
-            max_drawdown = _max_drawdown(gross_returns)
-        enough_samples = (
-            observations >= window_observations
-            and closed_trades >= self._config.model_min_closed_trades
-        )
-        if enough_samples:
-            recent_three_negative = all(value < 0 for value in gross_returns[-3:])
-            max_loss_streak = _max_loss_streak(gross_returns)
-            if max_drawdown is not None and max_drawdown > self._config.model_max_drawdown:
-                decision = "RETRAIN"
-                reason = "已实现毛收益回撤超过 30% 硬暂停线"
-            elif recent_three_negative or max_loss_streak >= 4:
-                decision = "RETRAIN"
-                reason = "最近三个月全部亏损或连续四个月亏损"
-            elif (
-                total_gross_return is not None
-                and total_gross_return > self._config.model_min_total_gross_return
-                and positive_period_ratio is not None
-                and positive_period_ratio
-                >= self._config.model_min_positive_month_ratio
-                and max_drawdown is not None
-                and max_drawdown <= 0.20
-            ):
-                decision = "KEEP"
-                reason = "样本、月度毛收益、盈利月份比例和 20% 风险线均达标"
-            elif (
-                total_gross_return is not None
-                and total_gross_return > self._config.model_min_total_gross_return
-                and positive_period_ratio is not None
-                and positive_period_ratio
-                >= self._config.model_min_positive_month_ratio
-                and max_drawdown is not None
-                and max_drawdown <= self._config.model_max_drawdown
-            ):
-                decision = "REVIEW"
-                reason = "模型仍盈利但回撤处于 20% 至 30% 风险观察区"
-            else:
-                decision = "RETRAIN"
-                reason = "样本已充足，但毛收益、盈利月份比例或稳定性未达标"
+        decision = "REVIEW" if rows else "WARMUP"
+        reason = "未登记可信的策略本金与资金流；仅展示当前制品的闭环利润，不以成本收益率触发重训"
         saved = self._state_store.save_model_evaluation(
             model_id=model_id,
             model_version_id=model_version_id,
@@ -402,9 +355,9 @@ class ModelReviewService:
             window_observations=window_observations,
             observations=observations,
             positive_period_ratio=positive_period_ratio,
-            total_gross_return=total_gross_return,
-            total_net_return=total_net_return,
-            max_drawdown=max_drawdown,
+            total_gross_return=None,
+            total_net_return=None,
+            max_drawdown=None,
             decision=decision,
             reason=reason,
         )
@@ -415,33 +368,6 @@ class ModelReviewService:
             saved["decision"],
         )
         return {"monthlyProfit": rows, "decision": saved}
-
-
-def _compound_return(returns: list[float]) -> float:
-    value = 1.0
-    for item in returns:
-        value *= 1.0 + item
-    return value - 1.0
-
-
-def _max_drawdown(returns: list[float]) -> float:
-    equity = 1.0
-    peak = 1.0
-    drawdown = 0.0
-    for item in returns:
-        equity *= 1.0 + item
-        peak = max(peak, equity)
-        drawdown = max(drawdown, 1.0 - equity / peak)
-    return drawdown
-
-
-def _max_loss_streak(returns: list[float]) -> int:
-    streak = 0
-    maximum = 0
-    for value in returns:
-        streak = streak + 1 if value < 0 else 0
-        maximum = max(maximum, streak)
-    return maximum
 
 
 class BrokerPermissionSyncService:
@@ -712,4 +638,4 @@ def _is_permission_allowed_evidence(message: str) -> bool:
         )
     )
 
-# AI_GENERATE_END------ ----------
+# AI_GENERATE_END------- ----------
