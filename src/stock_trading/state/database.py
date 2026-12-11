@@ -1,4 +1,5 @@
-# AI_GENERATE_START -----------
+# AI_GENERATE_START ------------
+
 from __future__ import annotations
 
 import sqlite3
@@ -7,7 +8,7 @@ from pathlib import Path
 from typing import Iterator
 
 
-SCHEMA_VERSION = 13
+SCHEMA_VERSION = 14
 _MODEL_ID_MIGRATION = """
 ALTER TABLE model_version ADD COLUMN model_id TEXT NOT NULL DEFAULT 'legacy';
 ALTER TABLE model_evaluation ADD COLUMN model_id TEXT NOT NULL DEFAULT 'legacy';
@@ -126,6 +127,44 @@ CREATE INDEX IF NOT EXISTS idx_model_research_result_scope
 ON model_research_result(scope, segment_id);
 """
 SCHEMA_MIGRATIONS[12] = _MODEL_RESEARCH_SCHEMA
+
+_BROKER_ORDER_SCHEMA = """
+CREATE TABLE IF NOT EXISTS broker_order (
+    trade_date TEXT NOT NULL,
+    broker_order_id TEXT NOT NULL,
+    instrument TEXT NOT NULL,
+    stock_name TEXT,
+    market TEXT,
+    direction TEXT NOT NULL CHECK(direction IN ('BUY','SELL')),
+    order_price REAL NOT NULL,
+    order_quantity INTEGER NOT NULL,
+    average_fill_price REAL NOT NULL,
+    filled_quantity INTEGER NOT NULL,
+    model_version_id INTEGER,
+    prediction_date TEXT,
+    raw_status TEXT,
+    status TEXT NOT NULL,
+    order_time TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY(trade_date, broker_order_id),
+    FOREIGN KEY(model_version_id) REFERENCES model_version(id)
+);
+"""
+_BROKER_ORDER_STATUS_MIGRATION = (
+    _BROKER_ORDER_SCHEMA
+    + _BROKER_ORDER_SCHEMA.replace("broker_order (", "broker_order_v14 (")
+    + """
+INSERT INTO broker_order_v14 SELECT * FROM broker_order;
+DROP TABLE broker_order;
+ALTER TABLE broker_order_v14 RENAME TO broker_order;
+"""
+)
+SCHEMA_MIGRATIONS = {
+    version: migration + _BROKER_ORDER_STATUS_MIGRATION
+    for version, migration in SCHEMA_MIGRATIONS.items()
+}
+SCHEMA_MIGRATIONS[13] = _BROKER_ORDER_STATUS_MIGRATION
 
 SCHEMA = """
 -- 任务运行记录：保存可恢复、可幂等任务的执行状态。
@@ -249,28 +288,8 @@ CREATE TABLE IF NOT EXISTS backtest_run (
 CREATE INDEX IF NOT EXISTS idx_backtest_run_model
 ON backtest_run(model_id, created_at);
 
--- 券商成交事实：只保存券商已成交订单及其模型归因。
-CREATE TABLE IF NOT EXISTS broker_order (
-    trade_date TEXT NOT NULL,
-    broker_order_id TEXT NOT NULL,
-    instrument TEXT NOT NULL,
-    stock_name TEXT,
-    market TEXT,
-    direction TEXT NOT NULL CHECK(direction IN ('BUY','SELL')),
-    order_price REAL NOT NULL,
-    order_quantity INTEGER NOT NULL,
-    average_fill_price REAL NOT NULL,
-    filled_quantity INTEGER NOT NULL,
-    model_version_id INTEGER,
-    prediction_date TEXT,
-    raw_status TEXT,
-    status TEXT NOT NULL CHECK(status = 'FILLED'),
-    order_time TEXT NOT NULL,
-    created_at TEXT NOT NULL,
-    updated_at TEXT NOT NULL,
-    PRIMARY KEY(trade_date, broker_order_id),
-    FOREIGN KEY(model_version_id) REFERENCES model_version(id)
-);
+-- 券商成交事实：保存已发生的成交数量及对应委托状态。
+""" + _BROKER_ORDER_SCHEMA + """
 
 CREATE INDEX IF NOT EXISTS idx_broker_order_fifo
 ON broker_order(instrument, direction, order_time);
@@ -487,4 +506,4 @@ class SQLiteStateDatabase:
         finally:
             connection.close()
 
-# AI_GENERATE_END -----------
+# AI_GENERATE_END ------------
