@@ -1,4 +1,4 @@
-# AI_GENERATE_START ----------
+# AI_GENERATE_START -----------
 from __future__ import annotations
 
 import sqlite3
@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Iterator
 
 
-SCHEMA_VERSION = 12
+SCHEMA_VERSION = 13
 _MODEL_ID_MIGRATION = """
 ALTER TABLE model_version ADD COLUMN model_id TEXT NOT NULL DEFAULT 'legacy';
 ALTER TABLE model_evaluation ADD COLUMN model_id TEXT NOT NULL DEFAULT 'legacy';
@@ -70,6 +70,62 @@ UPDATE prediction_rank
 SET model_rank = rank, stable_rank = rank
 WHERE model_rank IS NULL OR stable_rank IS NULL;
 """
+
+_MODEL_RESEARCH_SCHEMA = """
+CREATE TABLE IF NOT EXISTS model_research (
+    research_id TEXT PRIMARY KEY,
+    config_hash TEXT NOT NULL,
+    topic TEXT NOT NULL,
+    hypothesis TEXT,
+    changed_variable TEXT,
+    baseline_research_id TEXT,
+    parent_research_id TEXT,
+    model_id TEXT,
+    model_version_id INTEGER,
+    backtest_id TEXT,
+    status TEXT NOT NULL,
+    decision TEXT,
+    config_json TEXT NOT NULL,
+    summary_json TEXT NOT NULL,
+    conclusion TEXT,
+    artifact_path TEXT NOT NULL,
+    artifact_hash TEXT NOT NULL,
+    source_hash TEXT,
+    created_at TEXT NOT NULL,
+    finished_at TEXT,
+    FOREIGN KEY(model_version_id) REFERENCES model_version(id),
+    FOREIGN KEY(backtest_id) REFERENCES backtest_run(backtest_id),
+    FOREIGN KEY(baseline_research_id) REFERENCES model_research(research_id),
+    FOREIGN KEY(parent_research_id) REFERENCES model_research(research_id)
+);
+CREATE INDEX IF NOT EXISTS idx_model_research_config
+ON model_research(config_hash, status, created_at);
+CREATE INDEX IF NOT EXISTS idx_model_research_model
+ON model_research(model_id, created_at);
+
+CREATE TABLE IF NOT EXISTS model_research_result (
+    research_id TEXT NOT NULL,
+    scope TEXT NOT NULL,
+    segment_id TEXT NOT NULL,
+    start_date TEXT,
+    end_date TEXT,
+    backtest_id TEXT,
+    rank_ic REAL,
+    gross_return REAL,
+    max_drawdown REAL,
+    closed_trades INTEGER,
+    capital_utilization REAL,
+    concentration_passed INTEGER,
+    joint_passed INTEGER,
+    metrics_json TEXT NOT NULL,
+    PRIMARY KEY(research_id, scope, segment_id),
+    FOREIGN KEY(research_id) REFERENCES model_research(research_id) ON DELETE CASCADE,
+    FOREIGN KEY(backtest_id) REFERENCES backtest_run(backtest_id)
+);
+CREATE INDEX IF NOT EXISTS idx_model_research_result_scope
+ON model_research_result(scope, segment_id);
+"""
+SCHEMA_MIGRATIONS[12] = _MODEL_RESEARCH_SCHEMA
 
 SCHEMA = """
 -- 任务运行记录：保存可恢复、可幂等任务的执行状态。
@@ -352,7 +408,7 @@ CREATE INDEX IF NOT EXISTS idx_notify_msg_category
 ON notify_msg(category, id DESC);
 CREATE INDEX IF NOT EXISTS idx_notify_msg_expires
 ON notify_msg(expires_at);
-"""
+""" + _MODEL_RESEARCH_SCHEMA
 
 
 class SQLiteStateDatabase:
@@ -431,4 +487,4 @@ class SQLiteStateDatabase:
         finally:
             connection.close()
 
-# AI_GENERATE_END ----------
+# AI_GENERATE_END -----------

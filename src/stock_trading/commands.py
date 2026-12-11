@@ -1,4 +1,4 @@
-# AI_GENERATE_START------------------- ---------
+# AI_GENERATE_START-------------------- ---------
 from __future__ import annotations
 
 import calendar
@@ -396,6 +396,71 @@ def stability_command(force: bool = False, model_id: str | None = None) -> None:
             f"联合通过={value['jointPassedWindows']}；结论={value['decision']}"
         ),
     )
+
+
+def research_command(
+    *,
+    config_path: str | None = None,
+    list_runs: bool = False,
+    show_id: str | None = None,
+    compare_ids: str | None = None,
+    import_history: bool = False,
+    force: bool = False,
+    limit: int = 50,
+) -> None:
+    from stock_trading.research.registry import (
+        compare_model_research,
+        import_research_history,
+        list_model_research,
+        run_model_research,
+        show_model_research,
+    )
+
+    action_count = sum(
+        (
+            config_path is not None,
+            list_runs,
+            show_id is not None,
+            compare_ids is not None,
+            import_history,
+        )
+    )
+    if action_count != 1:
+        raise CliParameterError(
+            "--config、--list、--show、--compare、--import-history 必须且只能选择一个"
+        )
+
+    def run(config: AppConfig) -> dict[str, object]:
+        if config_path is not None:
+            return run_model_research(config, Path(config_path), force=force)
+        if list_runs:
+            return list_model_research(config, limit=limit)
+        if show_id is not None:
+            return show_model_research(config, show_id)
+        if compare_ids is not None:
+            research_ids = [
+                value.strip() for value in compare_ids.split(",") if value.strip()
+            ]
+            return compare_model_research(config, research_ids)
+        return import_research_history(config)
+
+    result = _execute(
+        "model-research",
+        {
+            "config": config_path,
+            "list": list_runs,
+            "show": show_id,
+            "compare": compare_ids,
+            "importHistory": import_history,
+            "force": force,
+            "limit": limit,
+        },
+        run,
+        result_summary=lambda value: (
+            f"模型研究操作完成：状态={value.get('status', 'SUCCESS')}"
+        ),
+    )
+    echo(json.dumps(result, ensure_ascii=False, indent=2, default=str))
 
 def settle_command(trade_type: str) -> None:
     from stock_trading.trading.workflows import trading_workflow
@@ -882,6 +947,34 @@ def model_stability(
     stability_command(force, model_id)
 
 
+@app.command("model-research")
+def model_research(
+    config_path: str | None = typer.Option(
+        None, "--config", help="执行一份模型研究 JSON 配置。"
+    ),
+    list_runs: bool = typer.Option(False, "--list", help="列出最近研究记录。"),
+    show_id: str | None = typer.Option(None, "--show", help="查看研究详情。"),
+    compare_ids: str | None = typer.Option(
+        None, "--compare", help="比较逗号分隔的研究 ID。"
+    ),
+    import_history: bool = typer.Option(
+        False, "--import-history", help="幂等导入既有回测和滚动评估制品。"
+    ),
+    force: bool = typer.Option(False, "--force", help="忽略同配置成功记录并重新执行。"),
+    limit: int = typer.Option(50, "--limit", min=1, max=500),
+) -> None:
+    """统一执行、登记、查询和比较模型研究。"""
+    research_command(
+        config_path=config_path,
+        list_runs=list_runs,
+        show_id=show_id,
+        compare_ids=compare_ids,
+        import_history=import_history,
+        force=force,
+        limit=limit,
+    )
+
+
 @app.command("trade-buy")
 def trade_buy() -> None:
     """使用当前模型执行买入。"""
@@ -954,4 +1047,4 @@ def main() -> None:
     app()
 
 
-# AI_GENERATE_END------------------- ---------
+# AI_GENERATE_END-------------------- ---------

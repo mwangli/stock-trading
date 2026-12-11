@@ -1,4 +1,4 @@
-# AI_GENERATE_START-------------- ------------------------------------------------------------------------------
+# AI_GENERATE_START----------------- ------------------------------------------------------------------------------
 from __future__ import annotations
 
 import hashlib
@@ -73,10 +73,14 @@ class StateStore(SQLiteStateDatabase):
 
     def __init__(self, path: Path) -> None:
         super().__init__(path)
+        self._schema_ready = False
 
     def initialize(self) -> None:
         """创建或校验当前状态库结构。"""
+        if self._schema_ready:
+            return
         self.initialize_schema(SCHEMA, SCHEMA_VERSION, SCHEMA_MIGRATIONS)
+        self._schema_ready = True
 
     def record_backtest_run(
         self,
@@ -145,6 +149,159 @@ class StateStore(SQLiteStateDatabase):
                     finished_at,
                 ),
             )
+
+    def save_model_research(
+        self,
+        record: dict[str, Any],
+        results: Iterable[dict[str, Any]] = (),
+    ) -> None:
+        """幂等保存一次模型研究及其分段指标。"""
+        self.initialize()
+        with self._connect() as connection:
+            connection.execute(
+                """
+                INSERT INTO model_research(
+                    research_id, config_hash, topic, hypothesis,
+                    changed_variable, baseline_research_id, parent_research_id,
+                    model_id, model_version_id, backtest_id, status, decision,
+                    config_json, summary_json, conclusion, artifact_path,
+                    artifact_hash, source_hash, created_at, finished_at
+                ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(research_id) DO UPDATE SET
+                    config_hash=excluded.config_hash,
+                    topic=excluded.topic,
+                    hypothesis=excluded.hypothesis,
+                    changed_variable=excluded.changed_variable,
+                    baseline_research_id=excluded.baseline_research_id,
+                    parent_research_id=excluded.parent_research_id,
+                    model_id=excluded.model_id,
+                    model_version_id=excluded.model_version_id,
+                    backtest_id=excluded.backtest_id,
+                    status=excluded.status,
+                    decision=excluded.decision,
+                    config_json=excluded.config_json,
+                    summary_json=excluded.summary_json,
+                    conclusion=excluded.conclusion,
+                    artifact_path=excluded.artifact_path,
+                    artifact_hash=excluded.artifact_hash,
+                    source_hash=excluded.source_hash,
+                    created_at=excluded.created_at,
+                    finished_at=excluded.finished_at
+                """,
+                (
+                    record["research_id"],
+                    record["config_hash"],
+                    record["topic"],
+                    record.get("hypothesis"),
+                    record.get("changed_variable"),
+                    record.get("baseline_research_id"),
+                    record.get("parent_research_id"),
+                    record.get("model_id"),
+                    record.get("model_version_id"),
+                    record.get("backtest_id"),
+                    record["status"],
+                    record.get("decision"),
+                    json.dumps(record.get("config", {}), ensure_ascii=False),
+                    json.dumps(record.get("summary", {}), ensure_ascii=False),
+                    record.get("conclusion"),
+                    record["artifact_path"],
+                    record["artifact_hash"],
+                    record.get("source_hash"),
+                    record["created_at"],
+                    record.get("finished_at"),
+                ),
+            )
+            for result in results:
+                connection.execute(
+                    """
+                    INSERT INTO model_research_result(
+                        research_id, scope, segment_id, start_date, end_date,
+                        backtest_id, rank_ic, gross_return, max_drawdown,
+                        closed_trades, capital_utilization,
+                        concentration_passed, joint_passed, metrics_json
+                    ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(research_id, scope, segment_id) DO UPDATE SET
+                        start_date=excluded.start_date,
+                        end_date=excluded.end_date,
+                        rank_ic=excluded.rank_ic,
+                        gross_return=excluded.gross_return,
+                        max_drawdown=excluded.max_drawdown,
+                        closed_trades=excluded.closed_trades,
+                        capital_utilization=excluded.capital_utilization,
+                        concentration_passed=excluded.concentration_passed,
+                        joint_passed=excluded.joint_passed,
+                        metrics_json=excluded.metrics_json
+                    """,
+                    (
+                        record["research_id"],
+                        result["scope"],
+                        result["segment_id"],
+                        result.get("start_date"),
+                        result.get("end_date"),
+                        result.get("backtest_id"),
+                        result.get("rank_ic"),
+                        result.get("gross_return"),
+                        result.get("max_drawdown"),
+                        result.get("closed_trades"),
+                        result.get("capital_utilization"),
+                        _sqlite_bool(result.get("concentration_passed")),
+                        _sqlite_bool(result.get("joint_passed")),
+                        json.dumps(result.get("metrics", {}), ensure_ascii=False),
+                    ),
+                )
+
+    def find_successful_model_research(
+        self, config_hash: str
+    ) -> dict[str, Any] | None:
+        """按规范化配置查找最近一次成功研究。"""
+        self.initialize()
+        with self._connect() as connection:
+            row = connection.execute(
+                """
+                SELECT * FROM model_research
+                WHERE config_hash = ? AND status IN ('SUCCESS', 'IMPORTED')
+                ORDER BY created_at DESC LIMIT 1
+                """,
+                (config_hash,),
+            ).fetchone()
+        return _research_row(row) if row else None
+
+    def list_model_research(self, limit: int = 50) -> list[dict[str, Any]]:
+        """列出最近研究及聚合指标。"""
+        self.initialize()
+        with self._connect() as connection:
+            rows = connection.execute(
+                """
+                SELECT r.*, COUNT(x.segment_id) AS result_count
+                FROM model_research r
+                LEFT JOIN model_research_result x ON x.research_id = r.research_id
+                GROUP BY r.research_id
+                ORDER BY r.created_at DESC LIMIT ?
+                """,
+                (limit,),
+            ).fetchall()
+        return [_research_row(row) for row in rows]
+
+    def get_model_research(self, research_id: str) -> dict[str, Any] | None:
+        """读取研究记录和全部分段结果。"""
+        self.initialize()
+        with self._connect() as connection:
+            row = connection.execute(
+                "SELECT * FROM model_research WHERE research_id = ?",
+                (research_id,),
+            ).fetchone()
+            if row is None:
+                return None
+            results = connection.execute(
+                """
+                SELECT * FROM model_research_result
+                WHERE research_id = ? ORDER BY scope, segment_id
+                """,
+                (research_id,),
+            ).fetchall()
+        payload = _research_row(row)
+        payload["results"] = [_research_result_row(item) for item in results]
+        return payload
 
     def append_notification(
         self,
@@ -1626,4 +1783,26 @@ def _broker_order_matches_intent(order: BrokerOrder, intent: sqlite3.Row) -> boo
         and order.order_quantity == int(intent["quantity"])
         and order.order_price == Decimal(str(intent["price"]))
     )
-# AI_GENERATE_END-------------- ------------------------------------------------------------------------------
+def _sqlite_bool(value: object) -> int | None:
+    if value is None:
+        return None
+    return int(bool(value))
+
+
+def _research_row(row: sqlite3.Row) -> dict[str, Any]:
+    payload = dict(row)
+    payload["config"] = json.loads(payload.pop("config_json"))
+    payload["summary"] = json.loads(payload.pop("summary_json"))
+    return payload
+
+
+def _research_result_row(row: sqlite3.Row) -> dict[str, Any]:
+    payload = dict(row)
+    payload["metrics"] = json.loads(payload.pop("metrics_json"))
+    for key in ("concentration_passed", "joint_passed"):
+        if payload[key] is not None:
+            payload[key] = bool(payload[key])
+    return payload
+
+
+# AI_GENERATE_END----------------- ------------------------------------------------------------------------------
