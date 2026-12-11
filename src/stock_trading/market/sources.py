@@ -1,7 +1,10 @@
-# AI_GENERATE_START- ---
+# AI_GENERATE_START- ----
 from __future__ import annotations
 
+import hashlib
+import json
 import logging
+import os
 import socket
 import time
 from collections import defaultdict
@@ -12,6 +15,7 @@ from contextvars import copy_context
 from decimal import Decimal
 from datetime import date, timedelta, time as datetime_time
 from io import StringIO
+from pathlib import Path
 from threading import Event, Lock
 from types import TracebackType
 from typing import Any, Protocol, TypeVar
@@ -803,75 +807,99 @@ class ZXBrokerMarketProvider:
         rows = 0
         minute_points = 0
         failures: dict[str, str] = {}
-        codes_by_date = _minute_codes_by_trade_date(
-            store, codes, start_date, end_date
-        )
-        target_dates_by_code: dict[str, list[date]] = defaultdict(list)
-        for trade_date, date_codes in codes_by_date.items():
-            for code in date_codes:
-                target_dates_by_code[code].append(trade_date)
-        morning_dates_by_code: dict[str, set[date]] = {}
-        full_dates_by_code: dict[str, set[date]] = {}
-        set_log_context(
-            step="2/2 1分钟线检查",
-            progress=f"0/{len(codes)}",
-            target="-",
-        )
-        LOGGER.info(
-            "1分钟线断点检查开始：日期=%s 至 %s；目标股票=%d",
-            start_date,
-            end_date,
-            len(codes),
-        )
-        for checked, code in enumerate(codes, start=1):
-            morning_dates_by_code[code] = quality.minute1_raw_complete_dates(
-                store, code, start_date, end_date, full_day=False
+        checkpoint = _load_minute_checkpoint(store, codes, start_date, end_date)
+        if checkpoint is not None:
+            target_code_dates, skipped_code_dates, batches, checkpoint_done = checkpoint
+            LOGGER.info(
+                "1分钟线断点直接恢复：日期=%s 至 %s；目标股票日期=%d；"
+                "已完成或复用=%d；剩余股票日期=%d；剩余代码月份批次=%d",
+                start_date,
+                end_date,
+                target_code_dates,
+                skipped_code_dates,
+                sum(len(values) for _, values in batches),
+                len(batches),
             )
-            full_dates_by_code[code] = quality.minute1_raw_complete_dates(
-                store, code, start_date, end_date, full_day=True
+        else:
+            codes_by_date = _minute_codes_by_trade_date(
+                store, codes, start_date, end_date
             )
+            target_dates_by_code: dict[str, list[date]] = defaultdict(list)
+            for trade_date, date_codes in codes_by_date.items():
+                for code in date_codes:
+                    target_dates_by_code[code].append(trade_date)
+            morning_dates_by_code: dict[str, set[date]] = {}
+            full_dates_by_code: dict[str, set[date]] = {}
             set_log_context(
                 step="2/2 1分钟线检查",
-                progress=f"{checked}/{len(codes)}",
-                target=code,
+                progress=f"0/{len(codes)}",
+                target="-",
             )
-            if should_log_progress(checked, len(codes)):
-                LOGGER.info(
-                    "1分钟线断点检查进度：已检查=%d/%d；上午完整=%d；全日完整=%d",
-                    checked,
-                    len(codes),
-                    sum(len(values) for values in morning_dates_by_code.values()),
-                    sum(len(values) for values in full_dates_by_code.values()),
+            LOGGER.info(
+                "1分钟线断点检查开始：日期=%s 至 %s；目标股票=%d",
+                start_date,
+                end_date,
+                len(codes),
+            )
+            for checked, code in enumerate(codes, start=1):
+                morning_dates_by_code[code] = quality.minute1_raw_complete_dates(
+                    store, code, start_date, end_date, full_day=False
                 )
-        target_code_dates = sum(len(values) for values in codes_by_date.values())
-        now = shanghai_now()
-        pending_by_code_month: dict[tuple[str, str], list[date]] = defaultdict(list)
-        for code, target_dates in target_dates_by_code.items():
-            for trade_date in sorted(target_dates, reverse=True):
-                requires_full_day = trade_date < now.date() or (
-                    trade_date == now.date() and now.time() >= datetime_time(15, 0)
+                full_dates_by_code[code] = quality.minute1_raw_complete_dates(
+                    store, code, start_date, end_date, full_day=True
                 )
-                complete = (
-                    trade_date in full_dates_by_code[code]
-                    if requires_full_day
-                    else trade_date in morning_dates_by_code[code]
+                set_log_context(
+                    step="2/2 1分钟线检查",
+                    progress=f"{checked}/{len(codes)}",
+                    target=code,
                 )
-                if complete:
-                    skipped_code_dates += 1
-                else:
-                    pending_by_code_month[(code, trade_date.strftime("%Y-%m"))].append(
-                        trade_date
+                if should_log_progress(checked, len(codes)):
+                    LOGGER.info(
+                        "1分钟线断点检查进度：已检查=%d/%d；上午完整=%d；全日完整=%d",
+                        checked,
+                        len(codes),
+                        sum(len(values) for values in morning_dates_by_code.values()),
+                        sum(len(values) for values in full_dates_by_code.values()),
                     )
-        batches = sorted(
-            pending_by_code_month.items(), key=lambda item: item[0][1], reverse=True
-        )
-        LOGGER.info(
-            "1分钟线断点检查完成：目标股票日期=%d；断点复用=%d；待采=%d；代码月份批次=%d",
-            target_code_dates,
-            skipped_code_dates,
-            target_code_dates - skipped_code_dates,
-            len(batches),
-        )
+            target_code_dates = sum(len(values) for values in codes_by_date.values())
+            now = shanghai_now()
+            pending_by_code_month: dict[tuple[str, str], list[date]] = defaultdict(list)
+            for code, target_dates in target_dates_by_code.items():
+                for trade_date in sorted(target_dates, reverse=True):
+                    requires_full_day = trade_date < now.date() or (
+                        trade_date == now.date() and now.time() >= datetime_time(15, 0)
+                    )
+                    complete = (
+                        trade_date in full_dates_by_code[code]
+                        if requires_full_day
+                        else trade_date in morning_dates_by_code[code]
+                    )
+                    if complete:
+                        skipped_code_dates += 1
+                    else:
+                        pending_by_code_month[
+                            (code, trade_date.strftime("%Y-%m"))
+                        ].append(trade_date)
+            batches = sorted(
+                pending_by_code_month.items(), key=lambda item: item[0][1], reverse=True
+            )
+            checkpoint_done = _save_minute_checkpoint(
+                store,
+                codes,
+                start_date,
+                end_date,
+                target_code_dates,
+                skipped_code_dates,
+                batches,
+            )
+            LOGGER.info(
+                "1分钟线断点检查完成：目标股票日期=%d；断点复用=%d；待采=%d；代码月份批次=%d",
+                target_code_dates,
+                skipped_code_dates,
+                target_code_dates - skipped_code_dates,
+                len(batches),
+            )
+        pending_code_dates = sum(len(values) for _, values in batches)
         with ThreadPoolExecutor(max_workers=self._workers) as executor:
             futures = {
                 executor.submit(
@@ -880,11 +908,11 @@ class ZXBrokerMarketProvider:
                     store,
                     code,
                     dates,
-                ): (code, month)
+                ): (code, month, dates)
                 for (code, month), dates in batches
             }
             for completed, future in enumerate(as_completed(futures), start=1):
-                code, month = futures[future]
+                code, month, dates = futures[future]
                 try:
                     result = future.result()
                 except HTTPError as error:
@@ -913,6 +941,11 @@ class ZXBrokerMarketProvider:
                 incomplete_code_dates += int(result.get("incompleteCodeDates", 0))
                 empty_code_dates += int(result.get("emptyCodeDates", 0))
                 failures.update(dict(result.get("failures", {})))
+                if (
+                    not result.get("failures")
+                    and int(result.get("completedTargetCodeDates", 0)) == len(dates)
+                ):
+                    _append_minute_checkpoint_done(checkpoint_done, code, month)
                 if should_log_progress(completed, len(futures)):
                     LOGGER.info(
                         "1分钟线代码月份批次覆盖：股票=%s；月份=%s；完成=%d/%d",
@@ -928,7 +961,7 @@ class ZXBrokerMarketProvider:
             "rows": rows,
             "minutePoints": minute_points,
             "targetCodeDates": target_code_dates,
-            "pendingCodeDates": target_code_dates - skipped_code_dates,
+            "pendingCodeDates": pending_code_dates,
             "completedMorningCodeDates": completed_morning_code_dates,
             "completedFullDayCodeDates": completed_full_day_code_dates,
             "completedTargetCodeDates": completed_target_code_dates,
@@ -1037,6 +1070,112 @@ class ZXBrokerMarketProvider:
         raise RuntimeError("券商分钟行情重试流程异常结束")
 
 
+def _minute_checkpoint_paths(
+    store: ParquetMarketStore,
+    codes: list[str],
+    start_date: date,
+    end_date: date,
+) -> tuple[Path, Path, str]:
+    digest = hashlib.sha256("\n".join(codes).encode("utf-8")).hexdigest()
+    stem = f"minute1-{start_date.isoformat()}-{end_date.isoformat()}-{digest[:12]}"
+    directory = store._root / "_checkpoints"
+    return directory / f"{stem}.json", directory / f"{stem}.done", digest
+
+
+def _load_minute_checkpoint(
+    store: ParquetMarketStore,
+    codes: list[str],
+    start_date: date,
+    end_date: date,
+) -> tuple[int, int, list[tuple[tuple[str, str], list[date]]], Path] | None:
+    plan_path, done_path, digest = _minute_checkpoint_paths(
+        store, codes, start_date, end_date
+    )
+    if not plan_path.is_file():
+        return None
+    try:
+        plan = json.loads(plan_path.read_text(encoding="utf-8"))
+        if (
+            int(plan["version"]) != 1
+            or str(plan["startDate"]) != start_date.isoformat()
+            or str(plan["endDate"]) != end_date.isoformat()
+            or str(plan["codesDigest"]) != digest
+        ):
+            return None
+        all_batches = [
+            (
+                (str(item["code"]), str(item["month"])),
+                [date.fromisoformat(str(value)) for value in item["dates"]],
+            )
+            for item in plan["batches"]
+        ]
+    except (KeyError, TypeError, ValueError, json.JSONDecodeError, OSError) as error:
+        LOGGER.warning("1分钟线断点文件不可用，将重新检查：%s", error)
+        return None
+    completed_keys: set[tuple[str, str]] = set()
+    if done_path.is_file():
+        for line in done_path.read_text(encoding="utf-8").splitlines():
+            values = line.split("\t")
+            if len(values) == 2:
+                completed_keys.add((values[0], values[1]))
+    completed_dates = sum(
+        len(values) for key, values in all_batches if key in completed_keys
+    )
+    remaining = [item for item in all_batches if item[0] not in completed_keys]
+    return (
+        int(plan["targetCodeDates"]),
+        int(plan["skippedCodeDates"]) + completed_dates,
+        remaining,
+        done_path,
+    )
+
+
+def _save_minute_checkpoint(
+    store: ParquetMarketStore,
+    codes: list[str],
+    start_date: date,
+    end_date: date,
+    target_code_dates: int,
+    skipped_code_dates: int,
+    batches: list[tuple[tuple[str, str], list[date]]],
+) -> Path:
+    plan_path, done_path, digest = _minute_checkpoint_paths(
+        store, codes, start_date, end_date
+    )
+    plan_path.parent.mkdir(parents=True, exist_ok=True)
+    payload = {
+        "version": 1,
+        "startDate": start_date.isoformat(),
+        "endDate": end_date.isoformat(),
+        "codesDigest": digest,
+        "targetCodeDates": target_code_dates,
+        "skippedCodeDates": skipped_code_dates,
+        "batches": [
+            {
+                "code": code,
+                "month": month,
+                "dates": [value.isoformat() for value in values],
+            }
+            for (code, month), values in batches
+        ],
+    }
+    temporary = plan_path.with_suffix(".json.tmp")
+    temporary.write_text(
+        json.dumps(payload, ensure_ascii=False, separators=(",", ":")),
+        encoding="utf-8",
+    )
+    temporary.replace(plan_path)
+    done_path.unlink(missing_ok=True)
+    return done_path
+
+
+def _append_minute_checkpoint_done(done_path: Path, code: str, month: str) -> None:
+    with done_path.open("a", encoding="utf-8", newline="\n") as stream:
+        stream.write(f"{code}\t{month}\n")
+        stream.flush()
+        os.fsync(stream.fileno())
+
+
 def _log_code_progress(label: str, current: int, total: int, code: str) -> None:
     if should_log_progress(current, total):
         LOGGER.info(
@@ -1116,4 +1255,4 @@ def _to_minute_bars(
         )
         for point in regular
     ]
-# AI_GENERATE_END- ---
+# AI_GENERATE_END- ----
