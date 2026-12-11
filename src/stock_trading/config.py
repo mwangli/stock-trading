@@ -1,4 +1,4 @@
-# AI_GENERATE_START---5----------- ---------------------------------------------------------
+# AI_GENERATE_START----5----------- ---------------------------------------------------------
 from __future__ import annotations
 
 import logging
@@ -27,7 +27,7 @@ PASSIVE_FRACTION = 0.50
 NORMAL_FRACTION = 0.85
 DEFAULT_BROKER_BASE_URL = "https://weixin.citicsinfo.com/reqxml"
 STOCK_TRADING_HISTORY_DAYS = 1825
-BACKTEST_CAPITAL = 2_000
+BACKTEST_CAPITAL = 10_000
 MODEL_EVALUATION_OBSERVATIONS = 12
 MODEL_MIN_TOTAL_GROSS_RETURN = 0.0
 MODEL_MIN_POSITIVE_MONTH_RATIO = 0.50
@@ -330,4 +330,4 @@ def _env_float(name: str, default: float) -> float:
         return float(value)
     except ValueError:
         raise ValueError(f"环境变量 {name} 必须是数字") from None
-# AI_GENERATE_END---5----------- ---------------------------------------------------------
+# AI_GENERATE_END----5----------- ---------------------------------------------------------

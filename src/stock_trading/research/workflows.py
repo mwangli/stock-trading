@@ -1,4 +1,4 @@
-# AI_GENERATE_START- ------------
+# AI_GENERATE_START---4-- ------------
 from __future__ import annotations
 
 import json
@@ -59,6 +59,7 @@ from stock_trading.research.model import (
     create_research_model,
     walk_forward_model_segments,
 )
+from stock_trading.research.optimization import run_optimized_portfolio_backtest
 from stock_trading.state.store import StateStore
 from stock_trading.state.workflows import _record_task
 from stock_trading.trading.post_trade import ModelReviewService, RealizedProfitService
@@ -576,10 +577,23 @@ def run_backtest_pipeline(
             ),
         )
     ):
+        result = read_backtest_summary(target)
+        evaluation = evaluate_candidate(
+            config, spec, model_dir, result, resolved_backtest_id
+        )
+        _write_backtest_metadata(
+            target,
+            resolved_backtest_id,
+            spec,
+            model_dir,
+            result,
+            evaluation,
+        )
         return {
             "modelId": spec.model_id,
             "backtestId": resolved_backtest_id,
-            "backtest": read_backtest_summary(target),
+            "backtest": result,
+            "evaluation": evaluation,
             "artifactPath": str(target),
             "reused": True,
         }
@@ -628,6 +642,158 @@ def run_backtest_pipeline(
     }
 
 
+def run_portfolio_backtest_pipeline(
+    config: AppConfig,
+    spec: ModelSpec,
+    model_dir: Path,
+    qlib_dir: Path,
+    *,
+    force: bool = False,
+    backtest_id: str | None = None,
+    retain_rank_limit: int | None = None,
+    fallback_retain_rank_limit: int = 20,
+    rank_grace_days: int = 1,
+    max_holding_days: int | None = None,
+    capital: int | None = None,
+    ranking_column: str = "model_rank",
+    position_slots: int = 1,
+    max_position_fraction: float = 1.0,
+    slippage_bps: float = 10.0,
+    order_fee: float | None = None,
+) -> dict[str, object]:
+    """对已有模型制品执行可复用的持仓数量对照回测。"""
+    if not model_dir.is_dir() or not (model_dir / "model.pkl").is_file():
+        raise ValueError(f"模型制品目录不存在或不完整：{model_dir}")
+    if not (model_dir / "metrics.json").is_file() or not (
+        model_dir / "test_predictions.parquet"
+    ).is_file():
+        raise ValueError(f"模型制品缺少指标或测试预测：{model_dir}")
+    if not (qlib_dir / "calendars" / "day.txt").is_file():
+        raise ValueError(f"Qlib 交易日历不存在：{qlib_dir}")
+    if position_slots <= 0:
+        raise ValueError("position_slots 必须大于 0")
+    if not 0 < max_position_fraction <= 1:
+        raise ValueError("max_position_fraction 必须在 (0, 1] 范围内")
+    if rank_grace_days < 0 or fallback_retain_rank_limit <= 0:
+        raise ValueError("排名保留参数无效")
+    if capital is not None and capital <= 0:
+        raise ValueError("capital 必须大于 0")
+    if slippage_bps < 0 or (order_fee is not None and order_fee < 0):
+        raise ValueError("滑点和费用必须为非负数")
+
+    config = replace(
+        config,
+        retain_rank_limit=(
+            config.retain_rank_limit
+            if retain_rank_limit is None
+            else retain_rank_limit
+        ),
+        fallback_retain_rank_limit=fallback_retain_rank_limit,
+        rank_grace_days=rank_grace_days,
+        trading_max_holding_days=(
+            config.trading_max_holding_days
+            if max_holding_days is None
+            else max_holding_days
+        ),
+        backtest_capital=config.backtest_capital if capital is None else capital,
+    )
+    if config.fallback_retain_rank_limit < config.retain_rank_limit:
+        raise ValueError("fallback_retain_rank_limit 不能小于 retain_rank_limit")
+
+    resolved_backtest_id = backtest_id or build_portfolio_backtest_id(
+        config,
+        spec,
+        model_dir,
+        ranking_column=ranking_column,
+        position_slots=position_slots,
+        max_position_fraction=max_position_fraction,
+        slippage_bps=slippage_bps,
+        order_fee=order_fee,
+    )
+    target = backtest_directory(config.backtest_dir, resolved_backtest_id)
+    effective_order_fee = (
+        config.trading_order_fee if order_fee is None else order_fee
+    )
+    if not force and backtest_artifact_valid(
+        target,
+        initial_cash=config.backtest_capital,
+        retain_rank_limit=config.retain_rank_limit,
+        fallback_retain_rank_limit=config.fallback_retain_rank_limit,
+        rank_grace_days=config.rank_grace_days,
+        max_holding_days=config.trading_max_holding_days,
+        slippage_bps=slippage_bps,
+        order_fee=effective_order_fee,
+        position_slots=position_slots,
+        max_position_fraction=max_position_fraction,
+    ):
+        result = read_backtest_summary(target)
+        evaluation = evaluate_candidate(
+            config, spec, model_dir, result, resolved_backtest_id
+        )
+        _write_backtest_metadata(
+            target,
+            resolved_backtest_id,
+            spec,
+            model_dir,
+            result,
+            evaluation,
+        )
+        return {
+            "modelId": spec.model_id,
+            "backtestId": resolved_backtest_id,
+            "backtest": result,
+            "evaluation": evaluation,
+            "artifactPath": str(target),
+            "reused": True,
+        }
+
+    result = run_optimized_portfolio_backtest(
+        config,
+        spec,
+        model_dir,
+        target,
+        config.backtest_capital,
+        qlib_dir=qlib_dir,
+        ranking_column=ranking_column,
+        position_slots=position_slots,
+        max_position_fraction=max_position_fraction,
+        slippage_bps=slippage_bps,
+        order_fee=effective_order_fee,
+    )
+    evaluation = evaluate_candidate(
+        config, spec, model_dir, result, resolved_backtest_id
+    )
+    _write_backtest_metadata(
+        target,
+        resolved_backtest_id,
+        spec,
+        model_dir,
+        result,
+        evaluation,
+    )
+    StateStore(config.state_db_path).record_backtest_run(
+        backtest_id=resolved_backtest_id,
+        model_id=spec.model_id,
+        model_artifact_hash=manifest_model_hash(model_dir),
+        dataset_id=spec.dataset_id,
+        strategy_contract_hash=strategy_contract_hash(spec),
+        backtest_contract_hash=_backtest_contract_hash(result),
+        artifact_path=str(target),
+        status="SUCCESS",
+        summary=result,
+        created_at=str(evaluation["createdAt"]),
+        finished_at=str(evaluation["createdAt"]),
+    )
+    return {
+        "modelId": spec.model_id,
+        "backtestId": resolved_backtest_id,
+        "backtest": result,
+        "evaluation": evaluation,
+        "artifactPath": str(target),
+        "reused": False,
+    }
+
+
 def evaluate_candidate(
     config: AppConfig,
     spec: ModelSpec,
@@ -636,6 +802,8 @@ def evaluate_candidate(
     backtest_id: str,
 ) -> dict[str, object]:
     metrics = json.loads((model_dir / "metrics.json").read_text(encoding="utf-8"))
+    model_metrics = dict(metrics["metrics"])
+    model_metrics.pop("topTailAbsoluteReturnGate", None)
     if not backtest_artifact_valid(
         backtest_directory(config.backtest_dir, backtest_id),
         initial_cash=config.backtest_capital,
@@ -650,10 +818,25 @@ def evaluate_candidate(
     robustness = _backtest_robustness(
         backtest_directory(config.backtest_dir, backtest_id), backtest
     )
+    candidate_checks = {
+        "rankIcPositive": float(model_metrics.get("rankIcMean", 0.0)) > 0,
+        "grossReturnPositive": float(backtest["grossReturnBeforeFees"]) > 0,
+        "maxDrawdownWithin20Pct": abs(float(backtest["maxDrawdown"])) <= 0.20,
+    }
+    candidate_passed = all(candidate_checks.values())
     return {
         "createdAt": utc_now().isoformat(),
         "modelId": spec.model_id,
-        "modelMetrics": metrics["metrics"],
+        "modelMetrics": model_metrics,
+        "candidateGate": {
+            "version": "candidate-execution-aware-v2",
+            "rankingDiagnostics": {
+                "quantileReturnMeans": model_metrics.get("quantileReturnMeans", {}),
+            },
+            "checks": candidate_checks,
+            "passed": candidate_passed,
+        },
+        "decision": "PASS" if candidate_passed else "FAIL",
         "backtest": {
             "capital": config.backtest_capital,
             "grossProfit": backtest["grossProfitBeforeFees"],
@@ -684,7 +867,7 @@ def run_stability_evaluation(
     force: bool = False,
 ) -> dict[str, object]:
     """以 24/6/6 月、每 3 月滚动的窗口评估模型稳定性。"""
-    gate_version = "wf-8-joint-20pct-v1"
+    gate_version = "wf-8-execution-aware-20pct-v3"
     model = create_research_model(config, spec)
     calendar_path = model.qlib_dir / "calendars" / "day.txt"
     windows = walk_forward_model_segments(
@@ -744,6 +927,9 @@ def run_stability_evaluation(
                     for key, value in asdict(segments).items()
                 },
                 "metrics": metrics,
+                "rankingDiagnostics": {
+                    "quantileReturnMeans": metrics.get("quantileReturnMeans", {}),
+                },
                 "backtest": {
                     "grossReturn": backtest["grossReturnBeforeFees"],
                     "netReturn": backtest["netReturn"],
@@ -849,6 +1035,11 @@ def _backtest_robustness(
         trades.get("entryExecutableRank"), errors="coerce"
     )
     rank_displacement = (model_ranks - executable_ranks).dropna()
+    selected_model_ranks = model_ranks.dropna().astype(int)
+    selected_executable_ranks = executable_ranks.dropna().astype(int)
+    trade_gross_returns = pd.to_numeric(
+        trades.get("grossReturn"), errors="coerce"
+    ).dropna()
     rejection_counts = (
         rejects["reason"].astype(str).value_counts().to_dict()
         if not rejects.empty and "reason" in rejects
@@ -896,6 +1087,36 @@ def _backtest_robustness(
         "maxModelToExecutableRankDisplacement": (
             int(rank_displacement.max()) if not rank_displacement.empty else 0
         ),
+        "selectedCandidateDiagnostics": {
+            "modelRankCounts": {
+                str(rank): int(count)
+                for rank, count in selected_model_ranks.value_counts()
+                .sort_index()
+                .items()
+            },
+            "entryExecutableRankCounts": {
+                str(rank): int(count)
+                for rank, count in selected_executable_ranks.value_counts()
+                .sort_index()
+                .items()
+            },
+            "modelRank1SelectionRate": (
+                float(selected_model_ranks.eq(1).mean())
+                if not selected_model_ranks.empty
+                else 0.0
+            ),
+            "averageModelRank": (
+                float(selected_model_ranks.mean())
+                if not selected_model_ranks.empty
+                else 0.0
+            ),
+            "averageTradeGrossReturn": (
+                float(trade_gross_returns.mean())
+                if not trade_gross_returns.empty
+                else 0.0
+            ),
+            "modelRankStrata": _model_rank_strata_diagnostics(trades),
+        },
         "rejectionCounts": rejection_counts,
         "confidenceIntervals": confidence_intervals,
         "riskBand": (
@@ -907,6 +1128,43 @@ def _backtest_robustness(
             and drawdown <= 0.20
         ),
     }
+
+
+def _model_rank_strata_diagnostics(trades: pd.DataFrame) -> dict[str, object]:
+    """按模型排名区间汇总实际成交收益，识别过滤后的排名偏差。"""
+    if trades.empty or not {"modelRank", "grossPnl"}.issubset(trades.columns):
+        return {}
+    frame = trades.copy()
+    frame["modelRank"] = pd.to_numeric(frame["modelRank"], errors="coerce")
+    frame["grossPnl"] = pd.to_numeric(frame["grossPnl"], errors="coerce")
+    frame["grossReturn"] = pd.to_numeric(
+        frame.get("grossReturn", pd.Series(index=frame.index, dtype="float64")),
+        errors="coerce",
+    )
+    frame = frame.dropna(subset=["modelRank", "grossPnl"])
+    if frame.empty:
+        return {}
+
+    strata = {
+        "rank1": frame["modelRank"].eq(1),
+        "rank2": frame["modelRank"].eq(2),
+        "rank3To5": frame["modelRank"].between(3, 5),
+        "rank6Plus": frame["modelRank"].ge(6),
+    }
+    result: dict[str, object] = {}
+    for name, mask in strata.items():
+        subset = frame.loc[mask]
+        gross = subset["grossPnl"]
+        returns = subset["grossReturn"].dropna()
+        result[name] = {
+            "closedTrades": int(len(subset)),
+            "grossProfit": float(gross.sum()),
+            "averageGrossReturn": float(returns.mean()) if not returns.empty else 0.0,
+            "medianGrossReturn": float(returns.median()) if not returns.empty else 0.0,
+            "winRate": float((gross > 0).mean()) if not gross.empty else 0.0,
+            "worstTradeGrossPnl": float(gross.min()) if not gross.empty else 0.0,
+        }
+    return result
 
 
 def _bootstrap_profit_intervals(
@@ -997,6 +1255,44 @@ def build_backtest_id(
     return f"bt_{stamp}_{model_slug}_{digest}"
 
 
+def build_portfolio_backtest_id(
+    config: AppConfig,
+    spec: ModelSpec,
+    model_dir: Path,
+    *,
+    ranking_column: str,
+    position_slots: int,
+    max_position_fraction: float,
+    slippage_bps: float,
+    order_fee: float | None,
+) -> str:
+    """为持股数量对照生成包含全部关键参数的稳定回测 ID。"""
+    contract = {
+        "modelId": spec.model_id,
+        "modelArtifactHash": manifest_model_hash(model_dir),
+        "rankingColumn": ranking_column,
+        "positionSlots": position_slots,
+        "maxPositionFraction": max_position_fraction,
+        "retainRankLimit": config.retain_rank_limit,
+        "fallbackRetainRankLimit": config.fallback_retain_rank_limit,
+        "rankGraceDays": config.rank_grace_days,
+        "maxHoldingDays": config.trading_max_holding_days,
+        "initialCash": config.backtest_capital,
+        "effectiveOrderFee": (
+            config.trading_order_fee if order_fee is None else order_fee
+        ),
+        "slippageBps": slippage_bps,
+        "allowedPrefixes": config.trading_allowed_prefixes,
+        "timeContract": TRADING_TIME_CONTRACT,
+    }
+    digest = hashlib.sha256(
+        json.dumps(contract, ensure_ascii=False, sort_keys=True).encode("utf-8")
+    ).hexdigest()[:12]
+    stamp = shanghai_now().strftime("%Y%m%d")
+    model_slug = spec.model_id.lower().replace("_", "-")
+    return f"bt_{stamp}_{model_slug}_p{position_slots}_{digest}"
+
+
 def _write_backtest_metadata(
     target: Path,
     backtest_id: str,
@@ -1010,7 +1306,7 @@ def _write_backtest_metadata(
     manifest = {
         "backtestId": backtest_id,
         "modelId": spec.model_id,
-        "modelArtifactPath": f"data/models/trained/{spec.model_id}",
+        "modelArtifactPath": str(model_dir),
         "modelArtifactHash": artifact_hash,
         "datasetId": spec.dataset_id,
         "strategy": {
@@ -1027,6 +1323,7 @@ def _write_backtest_metadata(
             "slippageBps": result["config"]["slippage_bps"],
             "priceBenchmark": result["simulationType"],
         },
+        "optimization": result.get("optimizationConfig"),
         "status": "EVALUATED",
     }
     (target / "backtest_manifest.json").write_text(
@@ -1156,4 +1453,4 @@ def _assert_task_success(
     )
 
 
-# AI_GENERATE_END- ------------
+# AI_GENERATE_END---4-- ------------

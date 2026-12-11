@@ -1,4 +1,4 @@
-# AI_GENERATE_START--5------------------------------------------------------------
+# AI_GENERATE_START---5------------------------------------------------------------
 from __future__ import annotations
 
 import json
@@ -220,8 +220,9 @@ class MultiSlotPortfolioBacktester(PortfolioBacktester):
                     self._market_value(position, trade_date)
                     for position in positions
                 )
+                remaining_slots = self._position_slots - len(positions)
                 budget = min(
-                    cash,
+                    cash / remaining_slots,
                     portfolio_equity * self._max_position_fraction,
                 )
                 purchase, candidate_rejects = self._try_buy(
@@ -285,6 +286,14 @@ class MultiSlotPortfolioBacktester(PortfolioBacktester):
             "maxPositionFraction": self._max_position_fraction,
             "rankWeights": list(self._rank_weights),
         }
+        utilization = [
+            float(row["marketValue"]) / float(row["equity"])
+            for row in equity_rows
+            if float(row["equity"]) > 0
+        ]
+        summary["averageCapitalUtilization"] = (
+            sum(utilization) / len(utilization) if utilization else 0.0
+        )
         summary["openPositions"] = [
             _position_record(position) for position in positions
         ]
@@ -350,4 +359,4 @@ def run_optimized_portfolio_backtest(
     ).run(artifact_dir)
 
 
-# AI_GENERATE_END--5------------------------------------------------------------
+# AI_GENERATE_END---5------------------------------------------------------------

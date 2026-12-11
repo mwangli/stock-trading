@@ -1,4 +1,4 @@
-# AI_GENERATE_START--9-------------- -------------------------------
+# AI_GENERATE_START-----10-------------- -------------------------------
 from __future__ import annotations
 
 import json
@@ -331,6 +331,7 @@ class PortfolioBacktester:
         cache_key = (
             str(self._market_store._root),
             self._model_spec.data_level,
+            self._model_spec.strategy.price_benchmark,
             self._calendar.min().date().isoformat(),
             self._calendar.max().date().isoformat(),
         )
@@ -348,7 +349,7 @@ class PortfolioBacktester:
             amount = pd.to_numeric(daily["amount"], errors="coerce")
             daily["vwap"] = (amount / volume).where(volume > 0)
             self._daily[code] = daily
-            if self._model_spec.data_level in {"L2", "L3"}:
+            if self._model_spec.strategy.price_benchmark == "window-vwap":
                 windows = self._market_store.read_minute_summaries(
                     code, self._calendar.min().date(), self._calendar.max().date()
                 )
@@ -560,8 +561,11 @@ class PortfolioBacktester:
                 return "BUY_WINDOW_INCOMPLETE"
             if _buy_locked_at_limit(code, buy_daily, window):
                 return "LIMIT_UP_LOCKED"
-        elif not float(buy_daily["vwap"]) > 0:
-            return "BUY_DAILY_VWAP_MISSING"
+        else:
+            if _buy_locked_at_limit(code, buy_daily, buy_daily, "low"):
+                return "LIMIT_UP_LOCKED"
+            if not float(buy_daily["vwap"]) > 0:
+                return "BUY_DAILY_VWAP_MISSING"
         return None
 
     def _try_sell(
@@ -582,6 +586,8 @@ class PortfolioBacktester:
                 return None, "LIMIT_DOWN_LOCKED"
             benchmark = float(window[f"{prefix}_vwap"])
         else:
+            if _sell_locked_at_limit(code, daily, daily, "high"):
+                return None, "LIMIT_DOWN_LOCKED"
             benchmark = float(daily["vwap"])
             if not benchmark > 0:
                 return None, "SELL_DAILY_VWAP_MISSING"
@@ -833,9 +839,14 @@ def run_portfolio_backtest(
     ).run(artifact_dir)
 
 
-def _buy_locked_at_limit(code: str, daily: pd.Series, window: pd.Series) -> bool:
+def _buy_locked_at_limit(
+    code: str,
+    daily: pd.Series,
+    window: pd.Series,
+    low_field: str = "buy_low",
+) -> bool:
     upper_limit = limit_price(float(daily["preclose"]), limit_rate(code, daily), 1)
-    return float(window["buy_low"]) >= upper_limit - 0.001
+    return float(window[low_field]) >= upper_limit - 0.001
 
 
 def _sell_locked_at_limit(
@@ -963,6 +974,8 @@ def backtest_artifact_valid(
     order_fee: float | None = None,
     limit_down_lookback_days: int | None = None,
     max_recent_limit_downs: int | None = None,
+    position_slots: int | None = None,
+    max_position_fraction: float | None = None,
 ) -> bool:
     """检查回测摘要、交易、拒绝和权益制品是否完整。"""
     required = (
@@ -994,6 +1007,7 @@ def backtest_artifact_valid(
     }
     required_equity = {"realizedGrossEquity", "realizedNetEquity"}
     config = summary.get("config")
+    optimization_config = summary.get("optimizationConfig")
     if (
         summary.get("timeContractVersion") != TRADING_TIME_CONTRACT
         or summary.get("simulationType") != "window-vwap-benchmark"
@@ -1055,6 +1069,17 @@ def backtest_artifact_valid(
         and float(config.get("order_fee", -1.0)) != float(order_fee)
     ):
         return False
+    if position_slots is not None and (
+        not isinstance(optimization_config, dict)
+        or int(optimization_config.get("positionSlots", 0)) != position_slots
+    ):
+        return False
+    if max_position_fraction is not None and (
+        not isinstance(optimization_config, dict)
+        or float(optimization_config.get("maxPositionFraction", -1.0))
+        != float(max_position_fraction)
+    ):
+        return False
     return True
 
 
@@ -1062,4 +1087,4 @@ def read_backtest_summary(directory: Path) -> dict[str, object]:
     """读取模型回测摘要。"""
     return json.loads((directory / "summary.json").read_text(encoding="utf-8"))
 
-# AI_GENERATE_END--9-------------- -------------------------------
+# AI_GENERATE_END-----10-------------- -------------------------------
