@@ -1,4 +1,5 @@
-# AI_GENERATE_START-------------------- ---------
+# AI_GENERATE_START--------------------- ---------
+
 from __future__ import annotations
 
 import calendar
@@ -270,7 +271,7 @@ def backtests_command(
     rank_grace_days: int = 1,
     max_holding_days: int | None = None,
     capital: int | None = None,
-    slippage_bps: float = 10.0,
+    slippage_bps: float = 0.0,
     order_fee: float | None = None,
     config_path: str | None = None,
 ) -> None:
@@ -895,7 +896,7 @@ def model_backtests(
     rank_grace_days: int = typer.Option(1, "--rank-grace-days"),
     max_holding_days: int | None = typer.Option(None, "--max-holding-days"),
     capital: int | None = typer.Option(None, "--capital"),
-    slippage_bps: float = typer.Option(10.0, "--slippage-bps"),
+    slippage_bps: float = typer.Option(0.0, "--slippage-bps"),
     order_fee: float | None = typer.Option(None, "--order-fee"),
     config_path: str | None = typer.Option(None, "--config"),
 ) -> None:
@@ -1047,4 +1048,4 @@ def main() -> None:
     app()
 
 
-# AI_GENERATE_END-------------------- ---------
+# AI_GENERATE_END--------------------- ---------

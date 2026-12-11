@@ -1,4 +1,4 @@
-# AI_GENERATE_START-----12-------------- -------------------------------
+# AI_GENERATE_START-----13-------------- -------------------------------
 
 from __future__ import annotations
 
@@ -26,25 +26,14 @@ from stock_trading.performance import (
     RealizedProfit,
     monthly_realized_performance,
 )
+from stock_trading.research.ranking import rank_prediction_history
 from stock_trading.trading.strategy import PositionExitDecision, decide_position_exit
 from stock_trading.utils.logging_utils import set_log_context, should_log_progress
 
 
 LOGGER = logging.getLogger(__name__)
 
-# 同一批量实验中的策略只改变回测参数，不改变行情事实；按数据范围和可交易约束缓存只读行情。
-_MARKET_CACHE: dict[
-    tuple[object, ...],
-    tuple[
-        dict[str, pd.DataFrame],
-        dict[str, pd.DataFrame],
-        dict[str, pd.DataFrame],
-    ],
-] = {}
-_BUY_REJECT_CACHES: dict[
-    tuple[object, ...],
-    dict[tuple[str, str, date, date], str | None],
-] = {}
+BACKTEST_ENGINE_CONTRACT_VERSION = "portfolio-state-machine-v1"
 
 
 @dataclass(frozen=True)
@@ -52,8 +41,8 @@ class BacktestConfig:
     initial_cash: float = 10_000.0
     min_price: float = 0.01
     max_price: float = 1_000_000.0
-    order_fee: float = 5.0
-    slippage_bps: float = 10.0
+    order_fee: float = 0.0
+    slippage_bps: float = 0.0
     lot_size: int = 100
     buy_slices: int = 1
     sell_slices: int = 1
@@ -96,6 +85,8 @@ class Position:
     executable_rank: int
     target_holding_days: int = 1
     rank_grace_days_used: int = 0
+    source_model_hash: str | None = None
+    source_window_id: str | None = None
 
 
 class PortfolioBacktester:
@@ -108,7 +99,22 @@ class PortfolioBacktester:
         prediction_path: Path,
         config: BacktestConfig,
         model_spec: ModelSpec,
+        *,
+        ranking_column: str = "stable_rank",
+        position_slots: int = 1,
+        max_position_fraction: float = 1.0,
+        rank_weights: tuple[float, float, float] | None = None,
     ) -> None:
+        if ranking_column not in {"model_rank", "stable_rank"}:
+            raise ValueError("ranking_column must be model_rank or stable_rank")
+        if position_slots <= 0:
+            raise ValueError("position_slots must be positive")
+        if not 0 < max_position_fraction <= 1:
+            raise ValueError("max_position_fraction must be in (0, 1]")
+        self._ranking_column = ranking_column
+        self._position_slots = position_slots
+        self._max_position_fraction = max_position_fraction
+        self._rank_weights = rank_weights
         self._market_store = market_store
         self._calendar = pd.DatetimeIndex(
             pd.to_datetime(calendar_path.read_text(encoding="utf-8").splitlines())
@@ -123,6 +129,12 @@ class PortfolioBacktester:
         self._predictions["datetime"] = pd.to_datetime(
             self._predictions["datetime"]
         )
+        for column in ("source_model_hash", "source_window_id"):
+            if column in self._predictions:
+                values = self._predictions[column].astype(object)
+                self._predictions[column] = values.where(values.notna(), None)
+        if rank_weights is not None:
+            self._predictions = rank_prediction_history(self._predictions, rank_weights)
         self._config = config
         self._model_spec = model_spec
         stocks = self._market_store.read_stock_basics()
@@ -134,36 +146,34 @@ class PortfolioBacktester:
         self._daily: dict[str, pd.DataFrame] = {}
         self._windows: dict[str, pd.DataFrame] = {}
         self._morning: dict[str, pd.DataFrame] = {}
-        reject_cache_key = (
-            str(self._market_store._root),
-            self._model_spec.data_level,
-            self._model_spec.strategy.price_benchmark,
-            self._config.allowed_prefixes,
-            self._config.min_price,
-            self._config.max_price,
-            self._config.limit_down_lookback_days,
-            self._config.max_recent_limit_downs,
-        )
-        self._buy_reject_cache = _BUY_REJECT_CACHES.setdefault(
-            reject_cache_key, {}
-        )
+        self._buy_reject_cache: dict[tuple[str, str, date, date], str | None] = {}
 
     def run(self, artifact_dir: Path) -> dict[str, object]:
-        codes = sorted(
-            self._predictions["instrument"].map(to_market_code).unique()
-        )
+        ranked = self._tradable_rankings()
+        if not ranked:
+            raise ValueError("预测为空，无法确定信号评价区间")
+        signal_start = min(ranked)
+        signal_end = max(ranked)
+        offset = self._model_spec.strategy.execution_date_offset
+        first_buy_index = int(self._calendar.get_loc(signal_start)) + offset
+        last_buy_index = int(self._calendar.get_loc(signal_end)) + offset
+        if last_buy_index >= len(self._calendar):
+            raise ValueError("交易日历未覆盖最后信号对应的买入日")
+        first_buy_date = self._calendar[first_buy_index]
+        last_buy_date = self._calendar[last_buy_index]
+        settlement_end = self._calendar[
+            min(last_buy_index + self._config.max_holding_days, len(self._calendar) - 1)
+        ]
+        simulation_dates = self._calendar[
+            (self._calendar >= first_buy_date) & (self._calendar <= settlement_end)
+        ]
+        codes = sorted(self._predictions["instrument"].map(to_market_code).unique())
         set_log_context(progress="0/-", target="回测行情")
         LOGGER.info("加载回测行情：股票数=%d", len(codes))
         self._load_market(codes)
-        ranked = self._tradable_rankings()
-        first_prediction = min(ranked)
-        last_buy_date = self._calendar[-2]
-        simulation_dates = self._calendar[
-            (self._calendar >= first_prediction) & (self._calendar <= self._calendar[-1])
-        ]
 
         cash = self._config.initial_cash
-        position: Position | None = None
+        positions: list[Position] = []
         trades: list[dict[str, object]] = []
         rejects: list[dict[str, object]] = []
         equity_rows: list[dict[str, object]] = []
@@ -173,20 +183,18 @@ class PortfolioBacktester:
 
         total_dates = len(simulation_dates)
         set_log_context(progress="0/-", target="逐日模拟")
-        LOGGER.info("开始逐日模拟：交易日数=%d", total_dates)
+        LOGGER.info("开始逐日模拟：交易日数上限=%d", total_dates)
         for index, timestamp in enumerate(simulation_dates, start=1):
             trade_date = timestamp.date()
             prediction_timestamp = self._prediction_timestamp(timestamp)
-            candidates = (
-                ranked.get(prediction_timestamp)
-                if prediction_timestamp is not None
-                else None
-            )
+            candidates = ranked.get(prediction_timestamp)
             sold_instruments: set[str] = set()
-            if position is not None and trade_date > position.buy_date:
-                holding_days = self._holding_trade_days(
-                    position.buy_date, trade_date
-                )
+            retained_positions: list[Position] = []
+            for position in positions:
+                if trade_date <= position.buy_date:
+                    retained_positions.append(position)
+                    continue
+                holding_days = self._holding_trade_days(position.buy_date, trade_date)
                 decision_rank = (
                     self._position_decision_rank(candidates, position.instrument)
                     if self._model_spec.strategy.holding_policy != "FIXED_NEXT_TRADING_DAY"
@@ -197,106 +205,103 @@ class PortfolioBacktester:
                 )
                 if not exit_decision.should_exit:
                     retained_days += 1
-                else:
-                    sale, sell_reject_reason = self._try_sell(position, trade_date)
-                    if sale is None:
-                        rejects.append(_reject_record(trade_date, position.instrument, sell_reject_reason or "SELL_UNAVAILABLE"))
-                    else:
-                        cash += sale["sellNotional"]
-                        trade = _trade_record(
-                            position,
-                            sale,
-                            decision_rank,
-                            holding_days,
-                            exit_decision.reason,
-                        )
-                        trades.append(trade)
-                        realized_gross_profit += float(trade["grossPnl"])
-                        realized_net_profit += float(trade["netPnl"])
-                        sold_instruments.add(position.instrument)
-                        position = None
+                    retained_positions.append(position)
+                    continue
+                sale, reject_reason = self._try_sell(position, trade_date)
+                if sale is None:
+                    rejects.append(_reject_record(
+                        trade_date, position.instrument, reject_reason or "SELL_UNAVAILABLE"
+                    ))
+                    retained_positions.append(position)
+                    continue
+                cash += sale["sellNotional"]
+                trade = _trade_record(
+                    position, sale, decision_rank, holding_days, exit_decision.reason
+                )
+                trades.append(trade)
+                realized_gross_profit += float(trade["grossPnl"])
+                realized_net_profit += float(trade["netPnl"])
+                sold_instruments.add(position.instrument)
+            positions = retained_positions
 
-            if (
-                position is None
+            while (
+                len(positions) < self._position_slots
                 and timestamp <= last_buy_date
                 and prediction_timestamp is not None
                 and candidates is not None
             ):
+                held = {position.instrument for position in positions}
+                available = candidates.loc[
+                    ~candidates["instrument"].map(normalize_instrument).isin(held)
+                ]
+                cost_capital = cash + sum(position.buy_notional for position in positions)
+                remaining_slots = self._position_slots - len(positions)
+                budget = min(
+                    cash / remaining_slots,
+                    cost_capital * self._max_position_fraction,
+                )
                 purchase, candidate_rejects = self._try_buy(
-                    candidates,
-                    prediction_timestamp.date(),
-                    trade_date,
-                    cash,
-                    sold_instruments,
+                    available, prediction_timestamp.date(), trade_date,
+                    budget, sold_instruments,
                 )
                 rejects.extend(candidate_rejects)
-                if purchase is not None:
-                    position, notional = purchase
-                    cash -= notional
+                if purchase is None:
+                    break
+                position, notional = purchase
+                positions.append(position)
+                cash -= notional
 
-            equity_rows.append(
-                {
-                    "tradeDate": trade_date.isoformat(),
-                    "cash": cash,
-                    "marketValue": self._market_value(position, trade_date),
-                    "equity": cash + self._market_value(position, trade_date),
-                    "realizedEquity": self._config.initial_cash + realized_gross_profit,
-                    "realizedGrossEquity": self._config.initial_cash
-                    + realized_gross_profit,
-                    "realizedNetEquity": self._config.initial_cash
-                    + realized_net_profit,
-                    "instrument": position.instrument if position else None,
-                    "quantity": position.quantity if position else 0,
-                }
-            )
-            if should_log_progress(index, total_dates):
-                set_log_context(
-                    progress=f"{index}/{total_dates}", target=str(trade_date)
-                )
+            market_value = sum(self._market_value(position, trade_date) for position in positions)
+            equity_rows.append({
+                "tradeDate": trade_date.isoformat(),
+                "cash": cash,
+                "marketValue": market_value,
+                "equity": cash + market_value,
+                "realizedEquity": self._config.initial_cash + realized_gross_profit,
+                "realizedGrossEquity": self._config.initial_cash + realized_gross_profit,
+                "realizedNetEquity": self._config.initial_cash + realized_net_profit,
+                "instrument": ",".join(position.instrument for position in positions) or None,
+                "quantity": sum(position.quantity for position in positions),
+            })
+            finished = timestamp >= last_buy_date and not positions
+            if finished or should_log_progress(index, total_dates):
+                set_log_context(progress=f"{index}/{total_dates}", target=str(trade_date))
                 LOGGER.info(
                     "回测状态：权益=%.2f；已平仓=%d；拒绝=%d",
-                    equity_rows[-1]["equity"],
-                    len(trades),
-                    len(rejects),
+                    equity_rows[-1]["equity"], len(trades), len(rejects),
                 )
+            if finished:
+                break
 
         set_log_context(progress="-/-", target="收益汇总")
-        LOGGER.info("开始汇总收益、费用和回撤")
-        mark_to_market_equity = equity_rows[-1]["equity"] if equity_rows else cash
-        monthly_performance = self._monthly_performance(trades, equity_rows)
-        summary = self._summary(
-            trades,
-            rejects,
-            equity_rows,
-            monthly_performance,
-            mark_to_market_equity,
-            position,
-            retained_days,
+        monthly_performance = self._monthly_performance(
+            trades, equity_rows,
+            evaluation_start=first_buy_date.date(),
+            evaluation_end=last_buy_date.date(),
         )
+        summary = self._summary(
+            trades, rejects, equity_rows, monthly_performance,
+            equity_rows[-1]["equity"], positions, retained_days,
+        )
+        summary["simulationPeriod"] = {
+            "signalStart": signal_start.date().isoformat(),
+            "signalEnd": signal_end.date().isoformat(),
+            "lastBuyDate": last_buy_date.date().isoformat(),
+            "settlementEnd": settlement_end.date().isoformat(),
+            "actualEnd": equity_rows[-1]["tradeDate"],
+        }
         set_log_context(progress="-/-", target=str(artifact_dir))
         LOGGER.info("开始写入回测制品")
         artifact_dir.mkdir(parents=True, exist_ok=True)
         pd.DataFrame.from_records(trades).to_parquet(artifact_dir / "trades.parquet", index=False)
         pd.DataFrame.from_records(rejects).to_parquet(artifact_dir / "rejects.parquet", index=False)
-        pd.DataFrame.from_records(equity_rows).to_parquet(
-            artifact_dir / "daily_equity.parquet", index=False
-        )
+        pd.DataFrame.from_records(equity_rows).to_parquet(artifact_dir / "daily_equity.parquet", index=False)
         (artifact_dir / "summary.json").write_text(
             json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8"
         )
         return summary
 
     def _load_market(self, codes: list[str]) -> None:
-        cache_key = (
-            str(self._market_store._root),
-            self._model_spec.data_level,
-            self._model_spec.strategy.price_benchmark,
-            self._calendar.min().date().isoformat(),
-            self._calendar.max().date().isoformat(),
-        )
-        cached = _MARKET_CACHE.get(cache_key)
-        if cached is not None:
-            self._daily, self._windows, self._morning = cached
         missing_codes = [code for code in codes if code not in self._daily]
         if not missing_codes:
             LOGGER.info("复用回测行情缓存：股票数=%d", len(codes))
@@ -329,7 +334,6 @@ class PortfolioBacktester:
             if should_log_progress(index, total_codes):
                 set_log_context(progress=f"{index}/{total_codes}", target=code)
                 LOGGER.info("回测行情加载完成")
-        _MARKET_CACHE[cache_key] = (self._daily, self._windows, self._morning)
 
     def _tradable_rankings(self) -> dict[pd.Timestamp, pd.DataFrame]:
         """保留完整平滑排名；权限、行情和资金过滤只在交易决策层执行。"""
@@ -338,7 +342,7 @@ class PortfolioBacktester:
         )
         return {
             pd.Timestamp(day): group.sort_values(
-                ["stable_rank", "instrument"], ascending=[True, True]
+                [self._ranking_column, "instrument"], ascending=[True, True]
             )
             .reset_index(drop=True)
             for day, group in frame.groupby("datetime", sort=True)
@@ -398,6 +402,8 @@ class PortfolioBacktester:
                     if self._model_spec.data_level == "L2"
                     else 1
                 ),
+                source_model_hash=getattr(row, "source_model_hash", None),
+                source_window_id=getattr(row, "source_window_id", None),
             )
             return (position, notional), rejects
         return None, rejects
@@ -638,7 +644,7 @@ class PortfolioBacktester:
         equity_rows: list[dict[str, object]],
         monthly_performance: list[dict[str, object]],
         mark_to_market_equity: float,
-        open_position: Position | None,
+        open_positions: list[Position],
         retained_days: int,
     ) -> dict[str, object]:
         total_fees = sum(
@@ -672,9 +678,14 @@ class PortfolioBacktester:
         daily_returns = gross_equity.pct_change().dropna()
         wins = sum(1 for trade in trades if float(trade["grossPnl"]) > 0)
         reject_counts = pd.Series([row["reason"] for row in rejects]).value_counts().to_dict()
+        capital_utilization = [
+            float(row["marketValue"]) / float(row["equity"])
+            for row in equity_rows if float(row["equity"]) > 0
+        ]
         return {
             "config": asdict(self._config),
             "timeContractVersion": TRADING_TIME_CONTRACT,
+            "engineContractVersion": BACKTEST_ENGINE_CONTRACT_VERSION,
             "performanceContractVersion": PERFORMANCE_CONTRACT_VERSION,
             "timeContract": trading_time_contract(self._model_spec),
             "simulationType": "window-vwap-benchmark",
@@ -712,7 +723,17 @@ class PortfolioBacktester:
             "turnover": (total_buy_notional + total_sell_notional) / self._config.initial_cash,
             "monthlyPerformance": monthly_performance,
             "monthlyReturnStability": _monthly_return_stability(monthly_performance),
-            "openPosition": _position_record(open_position),
+            "openPositions": [_position_record(position) for position in open_positions],
+            "optimizationConfig": {
+                "rankingColumn": self._ranking_column,
+                "positionSlots": self._position_slots,
+                "maxPositionFraction": self._max_position_fraction,
+                "rankWeights": list(self._rank_weights) if self._rank_weights is not None else None,
+            },
+            "averageCapitalUtilization": (
+                sum(capital_utilization) / len(capital_utilization)
+                if capital_utilization else 0.0
+            ),
             "rejectCounts": reject_counts,
         }
 
@@ -720,21 +741,25 @@ class PortfolioBacktester:
         self,
         trades: list[dict[str, object]],
         equity_rows: list[dict[str, object]],
+        *,
+        evaluation_start: date,
+        evaluation_end: date,
     ) -> list[dict[str, object]]:
         if not equity_rows:
             return []
-        start_date = date.fromisoformat(str(equity_rows[0]["tradeDate"]))
-        end_date = date.fromisoformat(str(equity_rows[-1]["tradeDate"]))
-        first_index = int(self._calendar.get_indexer([pd.Timestamp(start_date)])[0])
-        last_index = int(self._calendar.get_indexer([pd.Timestamp(end_date)])[0])
-        if first_index > 0 and self._calendar[first_index - 1].month != start_date.month:
-            start_date = start_date.replace(day=1)
+        first_index = int(self._calendar.get_loc(pd.Timestamp(evaluation_start)))
+        last_index = int(self._calendar.get_loc(pd.Timestamp(evaluation_end)))
+        if first_index > 0 and self._calendar[first_index - 1].month != evaluation_start.month:
+            evaluation_start = evaluation_start.replace(day=1)
         if (
             last_index + 1 < len(self._calendar)
-            and self._calendar[last_index + 1].month != end_date.month
+            and self._calendar[last_index + 1].month != evaluation_end.month
         ):
-            end_date = (pd.Timestamp(end_date) + pd.offsets.MonthEnd(0)).date()
-        return monthly_realized_performance(
+            evaluation_end = (pd.Timestamp(evaluation_end) + pd.offsets.MonthEnd(0)).date()
+        end_date = max(
+            date.fromisoformat(str(equity_rows[-1]["tradeDate"])), evaluation_end
+        )
+        rows = monthly_realized_performance(
             [
                 RealizedProfit(
                     sell_date=date.fromisoformat(str(trade["sellDate"])),
@@ -745,10 +770,15 @@ class PortfolioBacktester:
                 )
                 for trade in trades
             ],
-            start_date,
+            evaluation_start,
             end_date,
             Decimal(str(self._config.initial_cash)),
         )
+        for row in rows:
+            month_start = date.fromisoformat(f"{row['month']}-01")
+            month_end = (pd.Timestamp(month_start) + pd.offsets.MonthEnd(0)).date()
+            row["complete"] = evaluation_start <= month_start and month_end <= evaluation_end
+        return rows
 
 
 def run_portfolio_backtest(
@@ -760,17 +790,15 @@ def run_portfolio_backtest(
     qlib_dir: Path | None = None,
     fallback_retain_rank_limit: int = 20,
     rank_grace_days: int = 1,
-    slippage_bps: float = 10.0,
-    order_fee: float | None = None,
+    slippage_bps: float = 0.0,
+    order_fee: float | None = 0.0,
 ) -> dict[str, object]:
     """使用统一交易配置执行一个资金档位的组合回测。"""
     backtest_config = BacktestConfig(
         initial_cash=float(initial_cash),
         min_price=config.trading_min_price,
         max_price=config.trading_max_price,
-        order_fee=(
-            config.trading_order_fee if order_fee is None else float(order_fee)
-        ),
+        order_fee=0.0 if order_fee is None else float(order_fee),
         slippage_bps=float(slippage_bps),
         allowed_prefixes=config.trading_allowed_prefixes,
         retain_rank_limit=config.retain_rank_limit,
@@ -820,6 +848,8 @@ def _trade_record(
     net_pnl = sale["netProceeds"] - position.buy_notional - position.buy_fees
     return {
         "instrument": position.instrument,
+        "sourceModelHash": position.source_model_hash,
+        "sourceWindowId": position.source_window_id,
         "modelRank": position.model_rank,
         "entryExecutableRank": position.executable_rank,
         "exitDecisionRank": decision_rank,
@@ -852,11 +882,11 @@ def _reject_record(
     }
 
 
-def _position_record(position: Position | None) -> dict[str, object] | None:
-    if position is None:
-        return None
+def _position_record(position: Position) -> dict[str, object]:
     return {
         "instrument": position.instrument,
+        "sourceModelHash": position.source_model_hash,
+        "sourceWindowId": position.source_window_id,
         "quantity": position.quantity,
         "buyDate": position.buy_date.isoformat(),
         "buyPrice": position.buy_price,
@@ -958,12 +988,17 @@ def backtest_artifact_valid(
         "rankingSource",
         "candidateSelection",
         "buyCandidateSelection",
+        "engineContractVersion",
+        "openPositions",
+        "simulationPeriod",
+        "optimizationConfig",
     }
     required_equity = {"realizedGrossEquity", "realizedNetEquity"}
     config = summary.get("config")
     optimization_config = summary.get("optimizationConfig")
     if (
         summary.get("timeContractVersion") != TRADING_TIME_CONTRACT
+        or summary.get("engineContractVersion") != BACKTEST_ENGINE_CONTRACT_VERSION
         or summary.get("performanceContractVersion") != PERFORMANCE_CONTRACT_VERSION
         or summary.get("simulationType") != "window-vwap-benchmark"
         or summary.get("sameDayRebuyAllowed") is not False
@@ -974,6 +1009,10 @@ def backtest_artifact_valid(
         or not required_summary.issubset(summary)
         or not required_equity.issubset(equity.columns)
         or not isinstance(config, dict)
+        or not isinstance(optimization_config, dict)
+        or not isinstance(summary.get("openPositions"), list)
+        or not isinstance(summary.get("simulationPeriod"), dict)
+        or not {"signalStart", "signalEnd", "lastBuyDate", "settlementEnd", "actualEnd"}.issubset(summary["simulationPeriod"])
         or equity.empty
     ):
         return False
@@ -1042,4 +1081,4 @@ def read_backtest_summary(directory: Path) -> dict[str, object]:
     """读取模型回测摘要。"""
     return json.loads((directory / "summary.json").read_text(encoding="utf-8"))
 
-# AI_GENERATE_END-----12-------------- -------------------------------
+# AI_GENERATE_END-----13-------------- -------------------------------

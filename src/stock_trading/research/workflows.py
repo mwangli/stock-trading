@@ -1,4 +1,5 @@
-# AI_GENERATE_START---4-- ------------
+# AI_GENERATE_START---5-- ------------
+
 from __future__ import annotations
 
 import json
@@ -480,7 +481,7 @@ def run_backtest(
     backtest_id: str,
     fallback_retain_rank_limit: int = 20,
     rank_grace_days: int = 1,
-    slippage_bps: float = 10.0,
+    slippage_bps: float = 0.0,
     order_fee: float | None = None,
 ) -> dict[str, object]:
     set_log_context(progress="1/1", target=f"资金={config.backtest_capital}")
@@ -508,7 +509,7 @@ def run_backtest_pipeline(
     rank_grace_days: int = 1,
     max_holding_days: int | None = None,
     capital: int | None = None,
-    slippage_bps: float = 10.0,
+    slippage_bps: float = 0.0,
     order_fee: float | None = None,
 ) -> dict[str, object]:
     """独立执行已训练模型的回测，不触发准备或训练。"""
@@ -573,7 +574,7 @@ def run_backtest_pipeline(
             max_holding_days=config.trading_max_holding_days,
             slippage_bps=slippage_bps,
             order_fee=(
-                config.trading_order_fee if order_fee is None else order_fee
+                0.0 if order_fee is None else order_fee
             ),
         )
     ):
@@ -658,7 +659,7 @@ def run_portfolio_backtest_pipeline(
     ranking_column: str = "model_rank",
     position_slots: int = 1,
     max_position_fraction: float = 1.0,
-    slippage_bps: float = 10.0,
+    slippage_bps: float = 0.0,
     order_fee: float | None = None,
 ) -> dict[str, object]:
     """对已有模型制品执行可复用的持仓数量对照回测。"""
@@ -712,7 +713,7 @@ def run_portfolio_backtest_pipeline(
     )
     target = backtest_directory(config.backtest_dir, resolved_backtest_id)
     effective_order_fee = (
-        config.trading_order_fee if order_fee is None else order_fee
+        0.0 if order_fee is None else order_fee
     )
     if not force and backtest_artifact_valid(
         target,
@@ -1209,8 +1210,8 @@ def complete_model_artifacts_valid(
         fallback_retain_rank_limit=config.fallback_retain_rank_limit,
         rank_grace_days=config.rank_grace_days,
         max_holding_days=config.trading_max_holding_days,
-        slippage_bps=10.0,
-        order_fee=config.trading_order_fee,
+        slippage_bps=0.0,
+        order_fee=0.0,
     )
 
 
@@ -1226,7 +1227,7 @@ def build_backtest_id(
     *,
     fallback_retain_rank_limit: int = 20,
     rank_grace_days: int = 1,
-    slippage_bps: float = 10.0,
+    slippage_bps: float = 0.0,
     order_fee: float | None = None,
 ) -> str:
     """根据模型制品和完整回测参数生成稳定、可复用的实验 ID。"""
@@ -1239,9 +1240,9 @@ def build_backtest_id(
         "rankGraceDays": rank_grace_days,
         "maxHoldingDays": config.trading_max_holding_days,
         "initialCash": config.backtest_capital,
-        "orderFee": config.trading_order_fee,
+        "orderFee": 0.0,
         "effectiveOrderFee": (
-            config.trading_order_fee if order_fee is None else order_fee
+            0.0 if order_fee is None else order_fee
         ),
         "slippageBps": slippage_bps,
         "allowedPrefixes": config.trading_allowed_prefixes,
@@ -1279,7 +1280,7 @@ def build_portfolio_backtest_id(
         "maxHoldingDays": config.trading_max_holding_days,
         "initialCash": config.backtest_capital,
         "effectiveOrderFee": (
-            config.trading_order_fee if order_fee is None else order_fee
+            0.0 if order_fee is None else order_fee
         ),
         "slippageBps": slippage_bps,
         "allowedPrefixes": config.trading_allowed_prefixes,
@@ -1453,4 +1454,4 @@ def _assert_task_success(
     )
 
 
-# AI_GENERATE_END---4-- ------------
+# AI_GENERATE_END---5-- ------------

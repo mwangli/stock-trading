@@ -1,4 +1,5 @@
-# AI_GENERATE_START--1 ---
+# AI_GENERATE_START--2 ---
+
 from __future__ import annotations
 
 import hashlib
@@ -138,7 +139,7 @@ def run_model_research(
                     backtest_request.get("maxHoldingDays")
                 ),
                 capital=_optional_int(backtest_request.get("capital")),
-                slippage_bps=float(backtest_request.get("slippageBps", 10.0)),
+                slippage_bps=float(backtest_request.get("slippageBps", 0.0)),
                 order_fee=_optional_float(backtest_request.get("orderFee")),
             )
             summary["backtest"] = backtest_result
@@ -193,7 +194,7 @@ def run_model_research(
                     portfolio_request.get("maxPositionFraction", 1.0)
                 ),
                 slippage_bps=float(
-                    portfolio_request.get("slippageBps", 10.0)
+                    portfolio_request.get("slippageBps", 0.0)
                 ),
                 order_fee=_optional_float(portfolio_request.get("orderFee")),
             )
@@ -768,4 +769,4 @@ def _optional_text(value: object) -> str | None:
     return None if value is None else str(value)
 
 
-# AI_GENERATE_END--1 ---
+# AI_GENERATE_END--2 ---
