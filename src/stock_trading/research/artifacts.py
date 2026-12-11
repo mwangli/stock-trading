@@ -1,4 +1,4 @@
-# AI_GENERATE_START------- -------------------------
+# AI_GENERATE_START---------- -------------------------
 from __future__ import annotations
 
 import json
@@ -22,6 +22,9 @@ _REQUIRED_FILES = (
     "model.pkl",
     "metrics.json",
     "test_predictions.parquet",
+)
+_TWO_STAGE_SCORE_FORMULA = (
+    "profitable_execution_probability_rank_with_conditional_return_tie_break_v2"
 )
 
 
@@ -115,16 +118,42 @@ def model_artifacts_valid(directory: Path, spec: ModelSpec) -> bool:
         ):
             return False
         metrics = json.loads((directory / "metrics.json").read_text(encoding="utf-8"))
+        prediction_columns = [
+            "datetime", "instrument", "score", "model_rank", "stable_rank"
+        ]
+        if spec.training_objective == "two_stage":
+            prediction_columns.extend(
+                [
+                    "profitable_execution_probability",
+                    "conditional_return",
+                    "buy_executable",
+                    "profitable_execution",
+                ]
+            )
         predictions = pd.read_parquet(
             directory / "test_predictions.parquet",
-            columns=[
-                "datetime", "instrument", "score", "model_rank", "stable_rank"
-            ],
+            columns=prediction_columns,
         )
         if not isinstance(metrics, dict):
             return False
     except Exception:
         return False
+    two_stage_valid = True
+    if spec.training_objective == "two_stage":
+        diagnostics = metrics.get("tradabilityDiagnostics")
+        two_stage_valid = (
+            isinstance(diagnostics, dict)
+            and diagnostics.get("scoreFormula") == _TWO_STAGE_SCORE_FORMULA
+            and predictions["profitable_execution_probability"]
+            .between(0.0, 1.0)
+            .all()
+            and predictions["conditional_return"].notna().all()
+            and predictions["buy_executable"].dropna().isin((0.0, 1.0)).all()
+            and predictions["profitable_execution"]
+            .dropna()
+            .isin((0.0, 1.0))
+            .all()
+        )
     return (
         not predictions.empty
         and predictions["score"].notna().any()
@@ -136,6 +165,7 @@ def model_artifacts_valid(directory: Path, spec: ModelSpec) -> bool:
         and metrics.get("algorithm") == spec.algorithm
         and metrics.get("trainingObjective", "regression")
         == spec.training_objective
+        and two_stage_valid
     )
 
 
@@ -144,9 +174,15 @@ def validate_model_artifacts(directory: Path, spec: ModelSpec) -> None:
         raise ValueError(f"训练制品检查失败: {directory}")
     try:
         with (directory / "model.pkl").open("rb") as stream:
-            pickle.load(stream)
+            model = pickle.load(stream)
+        if spec.training_objective == "two_stage" and (
+            not isinstance(model, dict)
+            or model.get("type") != "two_stage"
+            or model.get("scoreFormula") != _TWO_STAGE_SCORE_FORMULA
+        ):
+            raise ValueError("两阶段模型制品结构不匹配")
     except Exception as error:
         raise ValueError(f"训练模型无法反序列化: {directory / 'model.pkl'}") from error
 
 
-# AI_GENERATE_END------- -------------------------
+# AI_GENERATE_END---------- -------------------------

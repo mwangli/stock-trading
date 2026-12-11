@@ -1,4 +1,4 @@
-# AI_GENERATE_START---3---------- ----------
+# AI_GENERATE_START-----4----------- ----------
 from __future__ import annotations
 
 import hashlib
@@ -46,6 +46,7 @@ class ModelSpec:
     training_objective: str
     required_fields: tuple[str, ...]
     strategy: StrategySpec
+    conditional_return_target: str = "raw"
 
     def prepared_dir(self, root: Path) -> Path:
         return root / self.dataset_id
@@ -209,6 +210,33 @@ L2_RANKING_MODEL = ModelSpec(
     required_fields=("daily", "basic", "factor", "minute5"),
     strategy=L2_STRATEGY,
 )
+L2_TRADABILITY_MODEL = ModelSpec(
+    model_id="L2_minute5_TradabilityLightGBM",
+    data_level="L2",
+    dataset_id="L2_minute5_tradability",
+    algorithm="LightGBM",
+    feature_frequency="minute5",
+    feature_set="DailyAlpha158BasicMinute5PathTradability",
+    business_description="下午买入、次日上午卖出的盈利成交概率与条件收益两阶段模型",
+    algorithm_parameters=dict(ALGORITHMS["LightGBM"]),
+    training_objective="two_stage",
+    required_fields=("daily", "basic", "factor", "minute5"),
+    strategy=L2_STRATEGY,
+)
+L2_TRADABILITY_DOWNSIDE_MODEL = ModelSpec(
+    model_id="L2_minute5_TradabilityDownsideLightGBM",
+    data_level="L2",
+    dataset_id="L2_minute5_tradability",
+    algorithm="LightGBM",
+    feature_frequency="minute5",
+    feature_set="DailyAlpha158BasicMinute5PathTradability",
+    business_description="负收益幅度敏感的盈利成交概率与条件收益两阶段模型",
+    algorithm_parameters=dict(ALGORITHMS["LightGBM"]),
+    training_objective="two_stage",
+    required_fields=("daily", "basic", "factor", "minute5"),
+    strategy=L2_STRATEGY,
+    conditional_return_target="downside_sensitive",
+)
 L2_ENSEMBLE_MODEL = ModelSpec(
     model_id="L2_minute5_Ensemble",
     data_level="L2",
@@ -234,6 +262,8 @@ MODEL_SPECS = (
     L1_ENSEMBLE_MODEL,
     *_L2_MODELS,
     L2_RANKING_MODEL,
+    L2_TRADABILITY_MODEL,
+    L2_TRADABILITY_DOWNSIDE_MODEL,
     L2_ENSEMBLE_MODEL,
     *_models_for_level(
         "L3",
@@ -330,4 +360,4 @@ def expected_qlib_contract(spec: ModelSpec) -> str:
     return f"{QLIB_CONTRACT_VERSION}:{spec.dataset_id}:{strategy_contract_hash(spec)}"
 
 
-# AI_GENERATE_END---3---------- ----------
+# AI_GENERATE_END-----4----------- ----------

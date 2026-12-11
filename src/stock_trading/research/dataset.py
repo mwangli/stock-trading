@@ -1,4 +1,4 @@
-# AI_GENERATE_START---------------- ----------------------------------------
+# AI_GENERATE_START-------------------- ----------------------------------------
 from __future__ import annotations
 
 import logging
@@ -39,6 +39,17 @@ BASIC_FEATURE_FIELDS = (
     "signed_log_ps_ttm",
     "signed_log_pcf_ncf_ttm",
 )
+TRADABILITY_FEATURE_FIELDS = (
+    "distance_to_upper_limit",
+    "daily_gap_return",
+    "daily_range",
+    "daily_close_location",
+    "limit_up_count_5",
+    "limit_up_count_10",
+    "limit_down_count_10",
+    "locked_limit_up_today",
+    "log_daily_amount",
+)
 
 
 class DailyAlpha158(Alpha158):
@@ -71,6 +82,35 @@ class DailyMinute5PathAlpha158(Alpha158):
             }
         )
         extra_fields = BASIC_FEATURE_FIELDS + MINUTE5_FEATURE_FIELDS
+        fields.extend(f"${field}" for field in extra_fields)
+        names.extend(field.upper() for field in extra_fields)
+        return fields, names
+
+
+class DailyMinute5TradabilityAlpha158(Alpha158):
+    """日线、分钟路径和仅依赖排名日事实的可成交性特征。"""
+
+    def __init__(self, *args, **kwargs):
+        infer_processors = list(kwargs.pop("infer_processors", ()))
+        infer_processors.append(TradabilityCrossSectionalNormalizer())
+        super().__init__(*args, infer_processors=infer_processors, **kwargs)
+
+    def get_feature_config(self):
+        fields, names = Alpha158DL.get_feature_config(
+            {
+                "kbar": {},
+                "price": {
+                    "windows": [0],
+                    "feature": ["OPEN", "HIGH", "LOW", "VWAP"],
+                },
+                "rolling": {},
+            }
+        )
+        extra_fields = (
+            BASIC_FEATURE_FIELDS
+            + MINUTE5_FEATURE_FIELDS
+            + TRADABILITY_FEATURE_FIELDS
+        )
         fields.extend(f"${field}" for field in extra_fields)
         names.extend(field.upper() for field in extra_fields)
         return fields, names
@@ -125,6 +165,15 @@ class Minute5CrossSectionalNormalizer(Processor):
         return frame
 
 
+class TradabilityCrossSectionalNormalizer(Minute5CrossSectionalNormalizer):
+    """统一标准化分钟路径和可成交性特征。"""
+
+    _FIELDS = frozenset(
+        field.upper()
+        for field in MINUTE5_FEATURE_FIELDS + TRADABILITY_FEATURE_FIELDS
+    )
+
+
 class Minute1MorningCrossSectionalNormalizer(Minute5CrossSectionalNormalizer):
     """按交易日稳健标准化上午分钟路径字段。"""
 
@@ -164,13 +213,16 @@ def build_labels(
     """严格按模型绑定的唯一策略生成 T+1 标签。"""
     if observation.empty:
         return pd.Series(index=calendar, dtype="float32", name="label")
-    if spec.data_level == "L1":
+    if spec.strategy.price_benchmark == "daily-vwap":
         return _daily_vwap_labels(observation, calendar)
-    if spec.data_level == "L2":
+    if spec.data_level == "L2" and spec.strategy.price_benchmark == "window-vwap":
         return _minute5_window_labels(observation, calendar)
-    if spec.data_level == "L3":
+    if spec.data_level == "L3" and spec.strategy.price_benchmark == "window-vwap":
         return _minute1_morning_labels(observation, calendar)
-    raise ValueError(f"当前阶段不支持的数据等级：{spec.data_level}")
+    raise ValueError(
+        f"当前阶段不支持的特征与标签策略组合：{spec.data_level}/"
+        f"{spec.strategy.strategy_id}"
+    )
 
 
 def _minute1_morning_labels(
@@ -248,6 +300,59 @@ def _window_locked(
     return pd.Series(touched, index=daily.index)
 
 
+def _attach_tradability_features(
+    code: str, adjusted: pd.DataFrame, raw_daily: pd.DataFrame
+) -> pd.DataFrame:
+    """追加排名日已知的涨跌停、位置和流动性特征。"""
+    raw = raw_daily.reindex(adjusted.index)
+    preclose = pd.to_numeric(raw["preclose"], errors="coerce")
+    open_price = pd.to_numeric(raw["open"], errors="coerce")
+    high = pd.to_numeric(raw["high"], errors="coerce")
+    low = pd.to_numeric(raw["low"], errors="coerce")
+    close = pd.to_numeric(raw["close"], errors="coerce")
+    amount = pd.to_numeric(raw["amount"], errors="coerce")
+    board_rate = 0.20 if code.startswith(("sz.300", "sh.688")) else 0.10
+    rates = np.where(raw["is_st"].astype(str).eq("1"), 0.05, board_rate)
+    upper_limit = pd.Series(
+        np.floor(
+            preclose.to_numpy(dtype="float64")
+            * (1.0 + rates)
+            * 100.0
+            + 0.5
+            + 1e-9
+        )
+        / 100.0,
+        index=adjusted.index,
+    )
+    lower_limit = pd.Series(
+        np.floor(
+            preclose.to_numpy(dtype="float64")
+            * (1.0 - rates)
+            * 100.0
+            + 0.5
+            + 1e-9
+        )
+        / 100.0,
+        index=adjusted.index,
+    )
+    limit_up = close.ge(upper_limit - 0.001).astype("float32")
+    limit_down = close.le(lower_limit + 0.001).astype("float32")
+    adjusted["distance_to_upper_limit"] = upper_limit / close - 1.0
+    adjusted["daily_gap_return"] = open_price / preclose - 1.0
+    adjusted["daily_range"] = high / low - 1.0
+    adjusted["daily_close_location"] = (
+        (close - low) / (high - low).replace(0, np.nan)
+    ).fillna(0.5)
+    adjusted["limit_up_count_5"] = limit_up.rolling(5, min_periods=1).sum()
+    adjusted["limit_up_count_10"] = limit_up.rolling(10, min_periods=1).sum()
+    adjusted["limit_down_count_10"] = limit_down.rolling(10, min_periods=1).sum()
+    adjusted["locked_limit_up_today"] = low.ge(upper_limit - 0.001).astype(
+        "float32"
+    )
+    adjusted["log_daily_amount"] = np.log1p(amount.where(amount.ge(0)))
+    return adjusted
+
+
 def _minute5_window_labels(
     observation: pd.DataFrame, calendar: pd.DatetimeIndex
 ) -> pd.Series:
@@ -279,6 +384,35 @@ def _minute5_window_labels(
         & sell_vwap.gt(0)
     )
     return labels.astype("float32").rename("label")
+
+
+def _minute5_buy_executable_labels(
+    observation: pd.DataFrame, calendar: pd.DatetimeIndex
+) -> pd.Series:
+    """标记排名日 D 的下一交易日下午买入窗口是否可执行。"""
+    required = {
+        "full_complete",
+        "buy_vwap",
+        "buy_complete",
+        "buy_locked",
+    }
+    if not required.issubset(observation.columns):
+        raise ValueError("L2 可成交标签缺少完整日或买入窗口字段")
+    current_complete = observation["full_complete"].reindex(calendar).fillna(False)
+    buy_complete = observation["buy_complete"].reindex(calendar).shift(-1)
+    buy_locked = observation["buy_locked"].reindex(calendar).shift(-1)
+    buy_vwap = pd.to_numeric(
+        observation["buy_vwap"], errors="coerce"
+    ).reindex(calendar).shift(-1)
+    next_day_known = pd.Series(True, index=calendar).shift(-1).fillna(False)
+    executable = (
+        buy_complete.fillna(False).astype(bool)
+        & ~buy_locked.fillna(True).astype(bool)
+        & buy_vwap.gt(0)
+    ).astype("float32")
+    return executable.where(
+        current_complete.astype(bool) & next_day_known.astype(bool)
+    ).rename("buy_executable")
 
 
 def _minute5_horizon_labels(
@@ -335,6 +469,19 @@ MINUTE5_QLIB_FIELDS = (
     + MINUTE5_FEATURE_FIELDS
     + ("label", "label_h1", "label_h2", "label_h3")
 )
+MINUTE5_TRADABILITY_QLIB_FIELDS = (
+    QLIB_BASE_FIELDS
+    + BASIC_FEATURE_FIELDS
+    + MINUTE5_FEATURE_FIELDS
+    + TRADABILITY_FEATURE_FIELDS
+    + (
+        "label",
+        "label_h1",
+        "label_h2",
+        "label_h3",
+        "buy_executable",
+    )
+)
 MINUTE1_MORNING_QLIB_FIELDS = (
     QLIB_BASE_FIELDS
     + BASIC_FEATURE_FIELDS
@@ -342,7 +489,13 @@ MINUTE1_MORNING_QLIB_FIELDS = (
     + ("label",)
 )
 
-LABEL_FIELDS = ("label", "label_h1", "label_h2", "label_h3")
+LABEL_FIELDS = (
+    "label",
+    "label_h1",
+    "label_h2",
+    "label_h3",
+    "buy_executable",
+)
 
 
 def _official_calendar(
@@ -372,11 +525,17 @@ class QlibBinaryStore:
         self._target = target
         self._spec = spec
         self._feature_frequency = spec.feature_frequency
-        self._qlib_fields = {
+        fields_by_frequency = {
             "daily": DAILY_QLIB_FIELDS,
             "minute5": MINUTE5_QLIB_FIELDS,
             "minute1_morning": MINUTE1_MORNING_QLIB_FIELDS,
-        }[self._feature_frequency]
+        }
+        self._qlib_fields = (
+            MINUTE5_TRADABILITY_QLIB_FIELDS
+            if self._feature_frequency == "minute5"
+            and spec.training_objective == "two_stage"
+            else fields_by_frequency[self._feature_frequency]
+        )
         self._expected_contract = expected_qlib_contract(spec)
         self._basic_by_code: dict[str, pd.DataFrame] = {}
 
@@ -483,8 +642,12 @@ class QlibBinaryStore:
             aligned["label"] = labels.reindex(calendar)
             if self._spec.data_level == "L2":
                 horizons = _minute5_horizon_labels(frame, calendar)
-                for field in LABEL_FIELDS[1:]:
+                for field in ("label_h1", "label_h2", "label_h3"):
                     aligned[field] = horizons[field]
+                if self._spec.training_objective == "two_stage":
+                    aligned["buy_executable"] = _minute5_buy_executable_labels(
+                        frame, calendar
+                    )
             qlib_code = normalize_instrument(code)
             self._write_features(temporary, qlib_code, aligned)
             instruments.append(
@@ -720,6 +883,7 @@ class QlibBinaryStore:
             for field in MINUTE5_FEATURE_FIELDS:
                 adjusted[field] = source[field].astype(float)
             raw = daily.reindex(source.index)
+            adjusted = _attach_tradability_features(code, adjusted, raw)
             adjusted["buy_locked"] = _window_locked(
                 code, raw, source["buy_low"], 1
             )
@@ -893,9 +1057,16 @@ class QlibBinaryStore:
                 )
                 all_labels = {"label": labels} | {
                     field: horizon_labels[field]
-                    for field in LABEL_FIELDS[1:]
+                    for field in ("label_h1", "label_h2", "label_h3")
                     if field in horizon_labels
                 }
+                if (
+                    self._spec.data_level == "L2"
+                    and self._spec.training_objective == "two_stage"
+                ):
+                    all_labels["buy_executable"] = (
+                        _minute5_buy_executable_labels(full, calendar)
+                    )
                 feature_fields = tuple(
                     field for field in self._qlib_fields if field not in LABEL_FIELDS
                 )
@@ -1086,4 +1257,4 @@ class QlibBinaryStore:
             raise
         shutil.rmtree(backup, ignore_errors=True)
 
-# AI_GENERATE_END----------------- ----------------------------------------
+# AI_GENERATE_END-------------------- ----------------------------------------

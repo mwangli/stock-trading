@@ -1,4 +1,4 @@
-# AI_GENERATE_START------------- --------------------------------------------
+# AI_GENERATE_START--------------------- --------------------------------------------
 from __future__ import annotations
 
 import json
@@ -24,6 +24,7 @@ from stock_trading.research.config import (
 from stock_trading.research.dataset import (
     DailyAlpha158,
     DailyMinute5PathAlpha158,
+    DailyMinute5TradabilityAlpha158,
     Minute1MorningPathAlpha158,
     QlibBinaryStore,
 )
@@ -39,6 +40,13 @@ LOGGER = logging.getLogger(__name__)
 EARLY_STOPPING_ROUNDS = 30
 MULTI_HORIZONS = (1, 2, 3)
 PREDICTION_LOOKBACK_DAYS = 120
+TWO_STAGE_SCORE_FORMULA = (
+    "profitable_execution_probability_rank_with_conditional_return_tie_break_v2"
+)
+CONDITIONAL_RETURN_TIE_BREAK_WEIGHT = 1e-6
+DOWNSIDE_RETURN_PENALTY = 2.0
+
+
 class ConfiguredResearchModel:
     """把模型配置映射到统一的数据准备、训练和排名入口。"""
 
@@ -128,13 +136,19 @@ def train_configured_model(
     set_log_context(progress="-/-", target=spec.model_id)
     qlib.init(provider_uri=str(qlib_dir), region=REG_CN, kernels=2)
     label_fields, label_names = _handler_label_spec(spec)
+    handler_kwargs: dict[str, object] = {
+        "instruments": "all",
+        "start_time": segments.train_start,
+        "end_time": segments.test_end,
+        "fit_start_time": segments.train_start,
+        "fit_end_time": segments.train_end,
+        "label": (label_fields, label_names),
+    }
+    if spec.training_objective == "two_stage":
+        # 二元可成交标签必须保持原始 0/1，不能随收益标签做截面 Z-Score。
+        handler_kwargs["learn_processors"] = []
     handler = _configured_handler(spec)(
-        instruments="all",
-        start_time=segments.train_start,
-        end_time=segments.test_end,
-        fit_start_time=segments.train_start,
-        fit_end_time=segments.train_end,
-        label=(label_fields, label_names),
+        **handler_kwargs,
     )
     dataset = DatasetH(
         handler=handler,
@@ -151,7 +165,66 @@ def train_configured_model(
     if train.empty or valid.empty or test_features.empty:
         raise ValueError(f"模型数据集为空：{spec.model_id}")
     labels = dataset.prepare("test", col_set="label", data_key=DataHandlerLP.DK_R)
-    if spec.data_level == "L2" and _uses_dynamic_horizon_labels(spec):
+    training_diagnostics: dict[str, object] = {}
+    if spec.training_objective == "two_stage":
+        train_return = train["label"].iloc[:, 0].astype(float)
+        train_executable = train["label"].iloc[:, 1].astype(float)
+        valid_return = valid["label"].iloc[:, 0].astype(float)
+        valid_executable = valid["label"].iloc[:, 1].astype(float)
+        train_profitable = (
+            train_executable.eq(1.0) & train_return.gt(0.0)
+        ).astype(float)
+        valid_profitable = (
+            valid_executable.eq(1.0) & valid_return.gt(0.0)
+        ).astype(float)
+        train_classifier_mask = train_executable.notna()
+        valid_classifier_mask = valid_executable.notna()
+        profitable_execution_model, classifier_mode = _fit_binary_classifier(
+            spec,
+            train["feature"].loc[train_classifier_mask],
+            train_profitable.loc[train_classifier_mask],
+            valid["feature"].loc[valid_classifier_mask],
+            valid_profitable.loc[valid_classifier_mask],
+            "ProfitableExecution",
+        )
+        train_return_mask = train_executable.eq(1.0) & train_return.notna()
+        valid_return_mask = valid_executable.eq(1.0) & valid_return.notna()
+        if not train_return_mask.any() or not valid_return_mask.any():
+            raise ValueError("两阶段模型没有可用于条件收益训练的可成交样本")
+        return_model = _fit_model(
+            replace(spec, training_objective="regression"),
+            train["feature"].loc[train_return_mask],
+            _conditional_return_target(spec, train_return.loc[train_return_mask]),
+            valid["feature"].loc[valid_return_mask],
+            _conditional_return_target(spec, valid_return.loc[valid_return_mask]),
+            1,
+        )
+        model = {
+            "type": "two_stage",
+            "profitableExecutionModel": profitable_execution_model,
+            "conditionalReturnModel": return_model,
+            "scoreFormula": TWO_STAGE_SCORE_FORMULA,
+            "conditionalReturnTieBreakWeight": CONDITIONAL_RETURN_TIE_BREAK_WEIGHT,
+            "conditionalReturnTarget": spec.conditional_return_target,
+            "classifierMode": classifier_mode,
+        }
+        scored = _two_stage_predictions(model, test_features)
+        scored["label"] = labels.iloc[:, 0]
+        scored["buy_executable"] = labels.iloc[:, 1]
+        scored["profitable_execution"] = (
+            scored["buy_executable"].eq(1.0) & scored["label"].gt(0.0)
+        ).astype(float).where(scored["buy_executable"].notna())
+        training_diagnostics = _two_stage_diagnostics(
+            scored,
+            train_profitable.loc[train_classifier_mask],
+            valid_profitable.loc[valid_classifier_mask],
+            train_executable,
+            valid_executable,
+            int(train_return_mask.sum()),
+            int(valid_return_mask.sum()),
+            classifier_mode,
+        )
+    elif spec.data_level == "L2" and _uses_dynamic_horizon_labels(spec):
         models = {}
         scored = pd.DataFrame(index=test_features.index)
         for index, horizon in enumerate(MULTI_HORIZONS):
@@ -199,10 +272,13 @@ def train_configured_model(
         len(train),
         len(valid),
         train["feature"].shape[1],
+        training_diagnostics,
     )
 
 
 def _handler_label_spec(spec: ModelSpec) -> tuple[list[str], list[str]]:
+    if spec.training_objective == "two_stage":
+        return ["$label", "$buy_executable"], ["LABEL0", "BUY_EXECUTABLE"]
     if spec.data_level == "L2" and _uses_dynamic_horizon_labels(spec):
         return (
             [f"$label_h{horizon}" for horizon in MULTI_HORIZONS],
@@ -291,6 +367,47 @@ def _fit_model(
     return model
 
 
+def _fit_binary_classifier(
+    spec: ModelSpec,
+    train_features: pd.DataFrame,
+    train_target: pd.Series,
+    valid_features: pd.DataFrame,
+    valid_target: pd.Series,
+    target_name: str,
+):
+    import lightgbm as lgb
+
+    if train_target.empty:
+        raise ValueError("可成交分类训练集为空")
+    if train_target.nunique() < 2:
+        from sklearn.dummy import DummyClassifier
+
+        model = DummyClassifier(strategy="prior")
+        model.fit(train_features, train_target.astype(int))
+        return model, "constant"
+    model = lgb.LGBMClassifier(
+        objective="binary",
+        metric="binary_logloss",
+        n_jobs=2,
+        random_state=20261030,
+        verbosity=-1,
+        **dict(spec.algorithm_parameters),
+    )
+    set_log_context(progress="0/300", target=f"{spec.algorithm}:{target_name}")
+    model.fit(
+        train_features,
+        train_target.astype(int),
+        eval_set=[(valid_features, valid_target.astype(int))],
+        eval_names=["valid"],
+        eval_metric="binary_logloss",
+        callbacks=[
+            lgb.early_stopping(EARLY_STOPPING_ROUNDS, verbose=False),
+            _lightgbm_progress_callback(),
+        ],
+    )
+    return model, "learned"
+
+
 def _ranking_dataset(
     features: pd.DataFrame, target: pd.Series
 ) -> tuple[pd.DataFrame, pd.Series, list[int]]:
@@ -317,6 +434,8 @@ def _configured_handler(spec: ModelSpec):
     if spec.data_level == "L1":
         return DailyAlpha158
     if spec.data_level == "L2":
+        if spec.training_objective == "two_stage":
+            return DailyMinute5TradabilityAlpha158
         return DailyMinute5PathAlpha158
     if spec.data_level == "L3":
         return Minute1MorningPathAlpha158
@@ -370,6 +489,7 @@ def _persist_training_artifacts(
     train_rows: int,
     valid_rows: int,
     feature_count: int,
+    training_diagnostics: dict[str, object] | None = None,
 ) -> dict[str, object]:
     evaluation = scored.dropna(subset=["score", "label"])
     if evaluation.empty:
@@ -401,13 +521,10 @@ def _persist_training_artifacts(
         "timeContractVersion": TRADING_TIME_CONTRACT,
         "timeContract": trading_time_contract(spec),
         "businessDescription": spec.business_description,
-        "model": (
-            f"{spec.algorithm} Regression"
-            if spec.training_objective == "regression"
-            else f"{spec.algorithm} Ranker"
-        ),
+        "model": _model_description(spec),
         "trainingObjective": spec.training_objective,
         "label": spec.label_description,
+        "conditionalReturnTarget": spec.conditional_return_target,
         "labelPurgedTradeDays": spec.label_horizon + 1,
         "algorithmParameters": spec.algorithm_parameters,
         "requiredFields": spec.required_fields,
@@ -421,6 +538,8 @@ def _persist_training_artifacts(
         "validRows": valid_rows,
         "featureCount": feature_count,
     }
+    if training_diagnostics:
+        payload["tradabilityDiagnostics"] = training_diagnostics
     (artifact_dir / "metrics.json").write_text(
         json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8"
     )
@@ -508,7 +627,9 @@ def _prediction_scores(model_dir: Path, features: pd.DataFrame, eligible_instrum
         if missing:
             raise ValueError(f"预测特征缺少训练字段：{missing[:5]}")
         features = features.loc[:, columns]
-    if models:
+    if isinstance(model, dict) and model.get("type") == "two_stage":
+        scored = _two_stage_predictions(model, features)
+    elif models:
         scored = pd.DataFrame(
             {
                 f"score_h{horizon}": _model_predict(child, features)
@@ -618,6 +739,8 @@ def _stabilize_prediction_ranks(
 
 
 def _model_feature_names(model) -> list[str]:
+    if isinstance(model, dict) and model.get("type") == "two_stage":
+        model = model["conditionalReturnModel"]
     if isinstance(model, dict) and model.get("type") == "rank_ensemble":
         model = next(iter(model["models"].values()))
     names = getattr(model, "feature_names_in_", None)
@@ -628,6 +751,8 @@ def _model_feature_names(model) -> list[str]:
 
 
 def _model_predict(model, features: pd.DataFrame):
+    if isinstance(model, dict) and model.get("type") == "two_stage":
+        return _two_stage_predictions(model, features)["score"].to_numpy()
     if isinstance(model, dict) and model.get("type") == "rank_ensemble":
         ranked = [
             _cross_sectional_percentile_rank(
@@ -641,6 +766,160 @@ def _model_predict(model, features: pd.DataFrame):
     best_iteration = getattr(model, "best_iteration_", None)
     kwargs = {"num_iteration": best_iteration} if best_iteration else {}
     return model.predict(features, **kwargs)
+
+
+def _two_stage_predictions(
+    model: dict[str, object], features: pd.DataFrame
+) -> pd.DataFrame:
+    profitable_probability = pd.Series(
+        _model_probability(model["profitableExecutionModel"], features),
+        index=features.index,
+        dtype="float64",
+    )
+    conditional_return = pd.Series(
+        _model_predict(model["conditionalReturnModel"], features),
+        index=features.index,
+        dtype="float64",
+    )
+    conditional_rank = _cross_sectional_percentile_rank(conditional_return)
+    profitable_rank = _cross_sectional_percentile_rank(profitable_probability)
+    tie_break_weight = float(
+        model.get(
+            "conditionalReturnTieBreakWeight",
+            CONDITIONAL_RETURN_TIE_BREAK_WEIGHT,
+        )
+    )
+    return pd.DataFrame(
+        {
+            "profitable_execution_probability": profitable_probability,
+            "conditional_return": conditional_return,
+            "score": profitable_rank + conditional_rank * tie_break_weight,
+        },
+        index=features.index,
+    )
+
+
+def _model_probability(model, features: pd.DataFrame):
+    best_iteration = getattr(model, "best_iteration_", None)
+    kwargs = {"num_iteration": best_iteration} if best_iteration else {}
+    probability = model.predict_proba(features, **kwargs)
+    classes = list(getattr(model, "classes_", (0, 1)))
+    if 1 not in classes:
+        return probability[:, 0] * 0.0
+    return probability[:, classes.index(1)]
+
+
+def _two_stage_diagnostics(
+    scored: pd.DataFrame,
+    train_profitable: pd.Series,
+    valid_profitable: pd.Series,
+    train_executable: pd.Series,
+    valid_executable: pd.Series,
+    train_conditional_rows: int,
+    valid_conditional_rows: int,
+    classifier_mode: str,
+) -> dict[str, object]:
+    observed = scored.dropna(
+        subset=["buy_executable", "profitable_execution_probability"]
+    )
+    labels = observed["profitable_execution"].astype(float)
+    probability = observed["profitable_execution_probability"].astype(float).clip(
+        0.0, 1.0
+    )
+    predicted_profitable = probability.ge(0.5)
+    true_profitable = labels.eq(1.0)
+    true_profitable_count = int(true_profitable.sum())
+    predicted_profitable_count = int(predicted_profitable.sum())
+    correctly_predicted_profitable = int(
+        (predicted_profitable & true_profitable).sum()
+    )
+    test_conditional_rows = int(
+        (observed["buy_executable"].eq(1.0) & observed["label"].notna()).sum()
+    )
+    return {
+        "scoreFormula": TWO_STAGE_SCORE_FORMULA,
+        "primarySignal": "profitable_execution_probability",
+        "conditionalReturnRole": "tie_break_only",
+        "conditionalReturnTieBreakWeight": CONDITIONAL_RETURN_TIE_BREAK_WEIGHT,
+        "classifierMode": classifier_mode,
+        "trainProfitableExecutionRate": float(train_profitable.mean()),
+        "validProfitableExecutionRate": float(valid_profitable.mean()),
+        "testProfitableExecutionRate": float(labels.mean()),
+        "trainExecutableRate": float(train_executable.dropna().mean()),
+        "validExecutableRate": float(valid_executable.dropna().mean()),
+        "testExecutableRate": float(observed["buy_executable"].mean()),
+        "testClassifierAuc": _binary_auc(labels, probability),
+        "testClassifierBrierScore": float(((probability - labels) ** 2).mean()),
+        "testClassifierAccuracy": float(
+            (probability.ge(0.5).astype(float) == labels).mean()
+        ),
+        "testProfitableExecutionAveragePrecision": _binary_average_precision(
+            labels, probability
+        ),
+        "testProfitableExecutionPrecision": (
+            correctly_predicted_profitable / predicted_profitable_count
+            if predicted_profitable_count
+            else 0.0
+        ),
+        "testProfitableExecutionRecall": (
+            correctly_predicted_profitable / true_profitable_count
+            if true_profitable_count
+            else 0.0
+        ),
+        "trainConditionalRows": train_conditional_rows,
+        "validConditionalRows": valid_conditional_rows,
+        "testConditionalRows": test_conditional_rows,
+    }
+
+
+def _binary_auc(labels: pd.Series, scores: pd.Series) -> float:
+    positive = labels.eq(1.0)
+    positive_count = int(positive.sum())
+    negative_count = int((~positive).sum())
+    if positive_count == 0 or negative_count == 0:
+        return float("nan")
+    ranks = scores.rank(method="average")
+    return float(
+        (
+            ranks.loc[positive].sum()
+            - positive_count * (positive_count + 1) / 2
+        )
+        / (positive_count * negative_count)
+    )
+
+
+def _binary_average_precision(labels: pd.Series, scores: pd.Series) -> float:
+    observed = pd.DataFrame({"label": labels, "score": scores}).dropna()
+    positive_count = int(observed["label"].eq(1.0).sum())
+    if positive_count == 0:
+        return 0.0
+    ordered = observed.sort_values("score", ascending=False, kind="stable")
+    positives = ordered["label"].eq(1.0).astype(int)
+    precision = positives.cumsum() / pd.Series(
+        range(1, len(positives) + 1), index=positives.index, dtype="float64"
+    )
+    return float(precision.loc[positives.eq(1)].sum() / positive_count)
+
+
+def _model_description(spec: ModelSpec) -> str:
+    if spec.training_objective == "two_stage":
+        if spec.conditional_return_target == "downside_sensitive":
+            return f"{spec.algorithm} Profitable Execution + Downside-Sensitive Return"
+        return f"{spec.algorithm} Profitable Execution + Conditional Return"
+    if spec.training_objective == "regression":
+        return f"{spec.algorithm} Regression"
+    return f"{spec.algorithm} Ranker"
+
+
+def _conditional_return_target(spec: ModelSpec, target: pd.Series) -> pd.Series:
+    if spec.conditional_return_target == "raw":
+        return target
+    if spec.conditional_return_target == "downside_sensitive":
+        return target.where(target >= 0.0, target * DOWNSIDE_RETURN_PENALTY)
+    raise ValueError(
+        "不支持的条件收益目标变换："
+        f"{spec.conditional_return_target}"
+    )
 
 
 def _cross_sectional_percentile_rank(scores: pd.Series) -> pd.Series:
@@ -665,6 +944,14 @@ def _cross_sectional_metrics(frame: pd.DataFrame) -> dict[str, object]:
             for _, group in frame.groupby(level="datetime", sort=True)
         ]
     )
+    quantile_return_means = {
+        column: (
+            0.0
+            if pd.isna(quantiles[column].mean())
+            else float(quantiles[column].mean())
+        )
+        for column in quantiles.columns
+    }
     return {
         "dailySamples": len(daily),
         "validIcDays": int(daily["ic"].notna().sum()),
@@ -679,14 +966,7 @@ def _cross_sectional_metrics(frame: pd.DataFrame) -> dict[str, object]:
         "topBottomQuantileSpreadPositiveRatio": (
             float((spread > 0).mean()) if not spread.empty else 0.0
         ),
-        "quantileReturnMeans": {
-            column: (
-                0.0
-                if pd.isna(quantiles[column].mean())
-                else float(quantiles[column].mean())
-            )
-            for column in quantiles.columns
-        },
+        "quantileReturnMeans": quantile_return_means,
     }
 
 
@@ -823,4 +1103,4 @@ def walk_forward_model_segments(
     return tuple(windows)
 
 
-# AI_GENERATE_END------------- --------------------------------------------
+# AI_GENERATE_END--------------------- --------------------------------------------
