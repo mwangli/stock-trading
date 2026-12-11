@@ -1,4 +1,4 @@
-# AI_GENERATE_START-----11-------------- -------------------------------
+# AI_GENERATE_START-----12-------------- -------------------------------
 
 from __future__ import annotations
 
@@ -6,7 +6,7 @@ import json
 import logging
 import math
 from dataclasses import asdict, dataclass
-from datetime import date, timedelta
+from datetime import date
 from decimal import Decimal, ROUND_HALF_UP
 from pathlib import Path
 
@@ -26,6 +26,7 @@ from stock_trading.performance import (
     RealizedProfit,
     monthly_realized_performance,
 )
+from stock_trading.trading.strategy import PositionExitDecision, decide_position_exit
 from stock_trading.utils.logging_utils import set_log_context, should_log_progress
 
 
@@ -186,55 +187,15 @@ class PortfolioBacktester:
                 holding_days = self._holding_trade_days(
                     position.buy_date, trade_date
                 )
-                fixed_horizon = (
-                    self._model_spec.strategy.holding_policy
-                    == "FIXED_NEXT_TRADING_DAY"
-                )
-                executable_rank = (
-                    self._position_executable_rank(
-                        candidates,
-                        position.instrument,
-                        prediction_timestamp.date(),
-                        trade_date,
-                        cash + position.buy_notional,
-                        set(),
-                    )
-                    if (
-                        not fixed_horizon
-                        and candidates is not None
-                        and prediction_timestamp is not None
-                    )
+                decision_rank = (
+                    self._position_decision_rank(candidates, position.instrument)
+                    if self._model_spec.strategy.holding_policy != "FIXED_NEXT_TRADING_DAY"
                     else None
                 )
-                predicted_horizon_reached = (
-                    self._model_spec.data_level == "L2"
-                    and "dynamic-holding-value" in self._model_spec.strategy.label_contract
-                    and holding_days >= position.target_holding_days
+                exit_decision = self._position_exit_decision(
+                    position, holding_days, decision_rank
                 )
-                max_holding_reached = fixed_horizon or predicted_horizon_reached or (
-                    holding_days >= self._config.max_holding_days
-                )
-                if (
-                    executable_rank is not None
-                    and executable_rank <= self._config.retain_rank_limit
-                ):
-                    position.rank_grace_days_used = 0
-                if (
-                    not max_holding_reached
-                    and executable_rank is not None
-                    and (
-                        executable_rank <= self._config.retain_rank_limit
-                        or (
-                            executable_rank
-                            <= self._config.fallback_retain_rank_limit
-                            and self._config.rank_grace_days > 0
-                            and position.rank_grace_days_used
-                            < self._config.rank_grace_days
-                        )
-                    )
-                ):
-                    if executable_rank > self._config.retain_rank_limit:
-                        position.rank_grace_days_used += 1
+                if not exit_decision.should_exit:
                     retained_days += 1
                 else:
                     sale, sell_reject_reason = self._try_sell(position, trade_date)
@@ -242,20 +203,12 @@ class PortfolioBacktester:
                         rejects.append(_reject_record(trade_date, position.instrument, sell_reject_reason or "SELL_UNAVAILABLE"))
                     else:
                         cash += sale["sellNotional"]
-                        if fixed_horizon:
-                            exit_reason = "FIXED_HORIZON"
-                        elif predicted_horizon_reached:
-                            exit_reason = "PREDICTED_HORIZON"
-                        elif max_holding_reached:
-                            exit_reason = "MAX_HOLDING_DAYS"
-                        else:
-                            exit_reason = "RANK_EXIT"
                         trade = _trade_record(
                             position,
                             sale,
-                            executable_rank,
+                            decision_rank,
                             holding_days,
-                            exit_reason,
+                            exit_decision.reason,
                         )
                         trades.append(trade)
                         realized_gross_profit += float(trade["grossPnl"])
@@ -449,41 +402,45 @@ class PortfolioBacktester:
             return (position, notional), rejects
         return None, rejects
 
-    def _position_executable_rank(
-        self,
-        candidates: pd.DataFrame,
+    @staticmethod
+    def _position_decision_rank(
+        candidates: pd.DataFrame | None,
         position_instrument: str,
-        prediction_date: date,
-        buy_date: date,
-        cash: float,
-        excluded_instruments: set[str],
     ) -> int | None:
-        """按实际约束顺序扫描到持仓，返回其可执行排名。"""
         target = normalize_instrument(position_instrument)
-        executable_rank = 0
-        for row in candidates.itertuples(index=False):
-            instrument = normalize_instrument(row.instrument)
-            if instrument in excluded_instruments:
-                if instrument == target:
-                    return None
-                continue
-            code = to_market_code(instrument)
-            if self._buy_reject_reason(instrument, code, prediction_date, buy_date):
-                if instrument == target:
-                    return None
-                continue
-            buy_price = self._buy_benchmark(code, buy_date) * (
-                1.0 + self._config.slippage_bps / 10_000.0
-            )
-            quantity, _ = self._affordable_quantity(cash, buy_price)
-            if quantity <= 0:
-                if instrument == target:
-                    return None
-                continue
-            executable_rank += 1
-            if instrument == target:
-                return executable_rank
+        if candidates is None:
+            return None
+        for rank, row in enumerate(candidates.itertuples(index=False), start=1):
+            if normalize_instrument(row.instrument) == target:
+                return rank
         return None
+
+    def _position_exit_decision(
+        self,
+        position: Position,
+        holding_days: int,
+        decision_rank: int | None,
+    ) -> PositionExitDecision:
+        dynamic_horizon = (
+            self._model_spec.data_level == "L2"
+            and "dynamic-holding-value" in self._model_spec.strategy.label_contract
+        )
+        decision = decide_position_exit(
+            holding_policy=self._model_spec.strategy.holding_policy,
+            holding_days=holding_days,
+            available_quantity=position.quantity,
+            decision_rank=decision_rank,
+            grace_days_used=position.rank_grace_days_used,
+            retain_rank_limit=self._config.retain_rank_limit,
+            fallback_retain_rank_limit=self._config.fallback_retain_rank_limit,
+            rank_grace_days=self._config.rank_grace_days,
+            max_holding_days=self._config.max_holding_days,
+            target_holding_days=(
+                position.target_holding_days if dynamic_horizon else None
+            ),
+        )
+        position.rank_grace_days_used = decision.grace_days_used
+        return decision
 
     @staticmethod
     def _predicted_holding_days(row: object) -> int:
@@ -520,8 +477,8 @@ class PortfolioBacktester:
         ):
             return "PREFIX_NOT_ALLOWED"
         out_date = self._out_dates.get(instrument)
-        if out_date is not None and out_date <= buy_date + timedelta(days=30):
-            return "DELISTING_SOON"
+        if out_date is not None and out_date < buy_date:
+            return "OUTSIDE_LISTING_RANGE"
         decision_daily_date = prediction_date
         reference_price: float | None = None
         if self._model_spec.data_level == "L3":
@@ -855,7 +812,7 @@ def _sell_locked_at_limit(
 def _trade_record(
     position: Position,
     sale: dict[str, float],
-    executable_rank: int | None,
+    decision_rank: int | None,
     holding_days: int,
     exit_reason: str,
 ) -> dict[str, object]:
@@ -865,7 +822,7 @@ def _trade_record(
         "instrument": position.instrument,
         "modelRank": position.model_rank,
         "entryExecutableRank": position.executable_rank,
-        "exitExecutableRank": executable_rank,
+        "exitDecisionRank": decision_rank,
         "exitReason": exit_reason,
         "buyDate": position.buy_date.isoformat(),
         "sellDate": sale["sellDate"].isoformat(),
@@ -1085,4 +1042,4 @@ def read_backtest_summary(directory: Path) -> dict[str, object]:
     """读取模型回测摘要。"""
     return json.loads((directory / "summary.json").read_text(encoding="utf-8"))
 
-# AI_GENERATE_END-----11-------------- -------------------------------
+# AI_GENERATE_END-----12-------------- -------------------------------

@@ -1,4 +1,4 @@
-# AI_GENERATE_START------- ----------
+# AI_GENERATE_START-------- ----------
 
 from __future__ import annotations
 
@@ -40,6 +40,26 @@ class BrokerOrderSyncService:
         self._config = config
         self._state_store = state_store
         self._broker = broker
+
+    def sync_today(self, business_date: date) -> dict[str, object]:
+        received = self._broker.get_today_orders()
+        orders = tuple(
+            replace(
+                order,
+                fee=order.fee or BrokerFeeBreakdown.business_zero(
+                    Decimal(str(self._config.trading_order_fee))
+                ),
+            )
+            for order in received
+        )
+        self._state_store.reconcile_order_intents(received)
+        summary = self._state_store.upsert_broker_orders(
+            _valid_orders(orders, business_date, business_date)
+        )
+        summary["settlement"] = IncrementalSettlementService(
+            self._config, self._state_store
+        ).settle()
+        return summary
 
     def sync(self, start_date: date, end_date: date) -> dict[str, object]:
         if end_date < start_date:
@@ -638,4 +658,4 @@ def _is_permission_allowed_evidence(message: str) -> bool:
         )
     )
 
-# AI_GENERATE_END------- ----------
+# AI_GENERATE_END-------- ----------

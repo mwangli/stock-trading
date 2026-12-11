@@ -1,4 +1,5 @@
-# AI_GENERATE_START -
+# AI_GENERATE_START --
+
 from __future__ import annotations
 
 from datetime import UTC, date, datetime, time, timedelta
@@ -217,8 +218,6 @@ def live_codes(
             out_date and out_date < snapshot_date
         ):
             continue
-        if out_date and out_date <= snapshot_date + timedelta(days=30):
-            continue
         if str(row.status) not in {"", "1"} or str(row.trade_status) not in {
             "",
             "1",
@@ -297,4 +296,4 @@ def limit_price(preclose: float, rate: float, direction: int) -> float:
         Decimal("1") + Decimal(direction) * Decimal(str(rate))
     )
     return float(value.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP))
-# AI_GENERATE_END -
+# AI_GENERATE_END --

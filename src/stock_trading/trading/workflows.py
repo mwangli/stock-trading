@@ -1,7 +1,9 @@
-# AI_GENERATE_START- -
+# AI_GENERATE_START-- -
+
 from __future__ import annotations
 
 import logging
+from dataclasses import replace
 from datetime import date, time
 
 from stock_trading.broker.captcha import BaiduCaptchaSolver
@@ -139,7 +141,9 @@ def trading_workflow(
     now = shanghai_now()
     window = spec.strategy.buy_window if side == "BUY" else spec.strategy.sell_window
     start_time, end_time = (time.fromisoformat(value) for value in window)
-    if now.date() != business_date or not start_time <= now.time() < end_time:
+    if now.date() != business_date or (
+        side == "BUY" and not start_time <= now.time() < end_time
+    ):
         action = "买入" if side == "BUY" else "卖出"
         raise ValueError(
             f"{action}只能在 {start_time.strftime('%H:%M')}-"
@@ -168,13 +172,16 @@ def trading_workflow(
         account_snapshot["total_position"],
         account_snapshot["frozen_amount"],
     )
-    execution = OrderExecutionOrchestrator(config, store, broker, spec.strategy)
     model = create_research_model(config, spec)
     selection = LiveTradingOrchestrator(
         config, store, broker, spec.model_id, model.qlib_dir, spec.strategy
     ).select_targets(business_date, side)
     executed: list[dict[str, object]] = []
     for target in selection["targets"]:
+        strategy = spec.strategy
+        if side == "SELL":
+            strategy = replace(strategy, sell_window=tuple(target["sellWindow"]))
+        execution = OrderExecutionOrchestrator(config, store, broker, strategy)
         result = execution.execute_target(business_date, target)
         executed.append(result)
         push_execution_result(config, business_date, result)
@@ -200,4 +207,4 @@ def _build_broker(config: AppConfig) -> ZXBrokerClient:
 
 
 # AI_GENERATE_END----------------------------------------------- -------------------------------------
-# AI_GENERATE_END- -
+# AI_GENERATE_END-- -

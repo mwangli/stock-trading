@@ -1,4 +1,5 @@
-# AI_GENERATE_START--------------------- --------------------------------------------
+# AI_GENERATE_START---------------------- --------------------------------------------
+
 from __future__ import annotations
 
 import json
@@ -18,6 +19,7 @@ from stock_trading.research.config import (
     ModelSpec,
     RANKING_CONTRACT_VERSION,
     expected_label_contract,
+    expected_qlib_contract,
     strategy_contract_hash,
     trading_time_contract,
 )
@@ -128,6 +130,8 @@ def train_configured_model(
     segments: ModelSegments,
 ) -> dict[str, object]:
     """按固定模型配置训练一个回归模型并写入研究制品。"""
+    if (qlib_dir / ".contract-version").read_text(encoding="ascii").strip() != expected_qlib_contract(spec):
+        raise ValueError("Qlib 标签或特征合同已过期；请重新准备数据")
     import qlib
     from qlib.constant import REG_CN
     from qlib.data.dataset import DatasetH
@@ -525,7 +529,7 @@ def _persist_training_artifacts(
         "trainingObjective": spec.training_objective,
         "label": spec.label_description,
         "conditionalReturnTarget": spec.conditional_return_target,
-        "labelPurgedTradeDays": spec.label_horizon + 1,
+        "labelPurgedTradeDays": spec.label_horizon,
         "algorithmParameters": spec.algorithm_parameters,
         "requiredFields": spec.required_fields,
         "segments": _segments_record(segments),
@@ -597,6 +601,8 @@ def _prediction_features(spec: ModelSpec, qlib_dir: Path, prediction_date: date,
 
 
 def _prediction_context(spec: ModelSpec, qlib_dir: Path, model_dir: Path, prediction_date: date) -> tuple[dict[str, object], pd.DatetimeIndex]:
+    if (qlib_dir / ".contract-version").read_text(encoding="ascii").strip() != expected_qlib_contract(spec):
+        raise ValueError("Qlib 标签或特征合同已过期；请重新准备数据")
     metrics = json.loads((model_dir / "metrics.json").read_text(encoding="utf-8"))
     if metrics.get("modelId") != spec.model_id or metrics.get("strategyContractHash") != strategy_contract_hash(spec):
         raise ValueError("模型策略合同不一致；请重新准备数据并训练模型")
@@ -715,10 +721,21 @@ def _stabilize_prediction_ranks(
         )[-5:]
         for path in paths:
             try:
-                frame = pd.read_parquet(path, columns=["instrument", "model_rank"])
+                frame = pd.read_parquet(
+                    path,
+                    columns=[
+                        "instrument", "model_rank", "contract_version",
+                        "ranking_contract_version",
+                    ],
+                )
             except (OSError, ValueError, KeyError):
                 continue
-            if frame.empty or frame["instrument"].duplicated().any():
+            if (
+                frame.empty
+                or frame["instrument"].duplicated().any()
+                or not frame["contract_version"].eq(TRADING_TIME_CONTRACT).all()
+                or not frame["ranking_contract_version"].eq(RANKING_CONTRACT_VERSION).all()
+            ):
                 continue
             ranks = pd.to_numeric(frame["model_rank"], errors="coerce")
             historical.append(
@@ -1026,7 +1043,7 @@ def _lightgbm_progress_callback():
 def automatic_model_segments(
     calendar_path: Path,
     maximum_days: int | None = None,
-    label_horizon: int = 1,
+    label_horizon: int = 2,
 ) -> ModelSegments:
     calendar = [date.fromisoformat(value) for value in calendar_path.read_text(encoding="utf-8").splitlines() if value.strip()]
     if maximum_days is not None:
@@ -1041,7 +1058,7 @@ def automatic_model_segments(
     total = sum(ratios, Decimal("0"))
     train_end_index = int(Decimal(len(calendar)) * ratios[0] / total) - 1
     valid_end_index = int(Decimal(len(calendar)) * (ratios[0] + ratios[1]) / total) - 1
-    purge = label_horizon + 1
+    purge = label_horizon
     if min(train_end_index + 1, valid_end_index - train_end_index, len(calendar) - valid_end_index - 1) <= purge:
         raise ValueError("训练、验证或测试区间不足以完成 T+1 标签隔离")
     return ModelSegments(
@@ -1060,8 +1077,8 @@ def walk_forward_model_segments(
     train_months: int = 24,
     valid_months: int = 6,
     test_months: int = 6,
-    step_months: int = 3,
-    label_horizon: int = 1,
+    step_months: int = 6,
+    label_horizon: int = 2,
     minimum_windows: int = 6,
 ) -> tuple[ModelSegments, ...]:
     """生成固定月长、只向前滚动且带标签隔离的稳定性评估窗口。"""
@@ -1070,21 +1087,27 @@ def walk_forward_model_segments(
     ).sort_values()
     if calendar.empty:
         raise ValueError("交易日历为空，无法生成 walk-forward 窗口")
-    purge = label_horizon + 1
+    purge = label_horizon
     first_test_target = calendar.min() + pd.DateOffset(
         months=train_months + valid_months
     )
-    final_test_target = calendar.max() - pd.DateOffset(months=test_months)
+    if len(calendar) <= purge:
+        raise ValueError("交易日历不足以覆盖标签成熟跨度")
+    mature_end = calendar[-1 - purge]
     windows: list[ModelSegments] = []
     test_target = first_test_target
-    while test_target <= final_test_target:
+    while test_target <= mature_end:
         train_target = test_target - pd.DateOffset(months=train_months + valid_months)
         valid_target = test_target - pd.DateOffset(months=valid_months)
         test_end_target = test_target + pd.DateOffset(months=test_months)
         train_days = calendar[(calendar >= train_target) & (calendar < valid_target)]
         valid_days = calendar[(calendar >= valid_target) & (calendar < test_target)]
-        test_days = calendar[(calendar >= test_target) & (calendar < test_end_target)]
-        if min(len(train_days), len(valid_days), len(test_days)) > purge:
+        test_days = calendar[
+            (calendar >= test_target)
+            & (calendar < test_end_target)
+            & (calendar <= mature_end)
+        ]
+        if min(len(train_days), len(valid_days)) > purge and len(test_days):
             windows.append(
                 ModelSegments(
                     train_start=train_days[0].date(),
@@ -1092,7 +1115,7 @@ def walk_forward_model_segments(
                     valid_start=valid_days[0].date(),
                     valid_end=valid_days[-1 - purge].date(),
                     test_start=test_days[0].date(),
-                    test_end=test_days[-1 - purge].date(),
+                    test_end=test_days[-1].date(),
                 )
             )
         test_target += pd.DateOffset(months=step_months)
@@ -1103,4 +1126,4 @@ def walk_forward_model_segments(
     return tuple(windows)
 
 
-# AI_GENERATE_END--------------------- --------------------------------------------
+# AI_GENERATE_END---------------------- --------------------------------------------

@@ -1,8 +1,9 @@
-# AI_GENERATE_START--3---------- -----------------------------
+# AI_GENERATE_START--4---------- -----------------------------
+
 from __future__ import annotations
 
 import logging
-from datetime import date
+from datetime import date, time
 from decimal import Decimal
 from pathlib import Path
 from typing import Protocol
@@ -19,8 +20,14 @@ from stock_trading.market.storage import ParquetMarketStore
 from stock_trading.market.domain import normalize_instrument, to_broker_code, to_market_code
 from stock_trading.research.config import StrategySpec
 from stock_trading.state.store import StateStore
-from stock_trading.trading.strategy import permission_scope, affordable_quantity
-from stock_trading.market.domain import count_holding_trade_days
+from stock_trading.trading.strategy import (
+    PositionExitDecision,
+    affordable_quantity,
+    decide_position_exit,
+    permission_scope,
+)
+from stock_trading.market.domain import count_holding_trade_days, shanghai_now, trading_dates_between
+from stock_trading.trading.post_trade import BrokerOrderSyncService
 
 LOGGER = logging.getLogger(__name__)
 
@@ -66,169 +73,114 @@ class LiveTradingOrchestrator:
     def select_targets(
         self, business_date: date, side: str
     ) -> dict[str, object]:
+        if side not in {"BUY", "SELL"}:
+            raise ValueError("交易方向必须是 BUY 或 SELL")
+        BrokerOrderSyncService(self._config, self._state_store, self._broker).sync_today(
+            business_date
+        )
         if side == "SELL":
-            return self._select_afternoon_sell_targets(business_date)
-        if side == "BUY":
-            return self._select_afternoon_buy_target(business_date)
-        raise ValueError("交易方向必须是 BUY 或 SELL")
+            return self._select_sell_targets(business_date)
+        return self._select_afternoon_buy_target(business_date)
 
-    def _select_afternoon_sell_targets(self, business_date: date) -> dict[str, object]:
-        """只卖出跌出保留区的 T+1 可卖持仓。"""
-        buy_dates = self._unsettled_buy_dates()
-        candidates = self._prediction_candidates(business_date)
-        permission_status = {
-            str(item["scope"]): str(item["status"])
-            for item in self._state_store.broker_permissions()
-        }
-        stock_permission_status = {
-            str(item["instrument"]): str(item["status"])
-            for item in self._state_store.broker_stock_permissions()
-        }
-        account = self._broker.get_account()
+    def _select_sell_targets(self, business_date: date) -> dict[str, object]:
+        decision_time = shanghai_now().time().replace(tzinfo=None)
+        lots: dict[str, list[dict[str, object]]] = {}
+        for order in self._state_store.unsettled_broker_orders():
+            if str(order["direction"]) == "BUY":
+                instrument = normalize_instrument(str(order["instrument"]), str(order["market"] or ""))
+                lots.setdefault(instrument, []).append(order)
+        today_fills: dict[str, int] = {}
+        for order in self._state_store.broker_orders():
+            if order["direction"] == "SELL" and order["trade_date"] == business_date.isoformat():
+                instrument = normalize_instrument(str(order["instrument"]), str(order["market"] or ""))
+                today_fills[instrument] = today_fills.get(instrument, 0) + int(order["filled_quantity"])
         targets: list[dict[str, object]] = []
         ignored: list[dict[str, object]] = []
-        positions = self._broker.get_positions()
-        for position in positions:
+        contracts: dict[int, dict[str, object]] = {}
+        for position in self._broker.get_positions():
             instrument = normalize_instrument(position.stock_code, position.market)
             if position.available_quantity <= 0:
-                ignored.append(
-                    {"instrument": instrument, "reason": "NO_AVAILABLE_QUANTITY"}
-                )
+                ignored.append({"instrument": instrument, "reason": "NO_AVAILABLE_QUANTITY"})
                 continue
-            buy_date = buy_dates.get(instrument)
-            holding_days = (
-                self._holding_trade_days(buy_date, business_date)
-                if buy_date is not None
-                else None
-            )
-            max_holding_reached = (
-                holding_days is not None
-                and holding_days >= self._config.trading_max_holding_days
-            )
-            available_cash = account.available_cash + (
-                position.current_price * position.available_quantity
-            )
-            ranks = self._executable_candidate_ranks(
-                candidates,
-                available_cash,
-                permission_status,
-                stock_permission_status,
-            )
-            rank = ranks.get(instrument)
-            if (
-                not max_holding_reached
-                and rank is not None
-                and (
-                    rank <= self._config.retain_rank_limit
-                    or (
-                        rank <= self._config.fallback_retain_rank_limit
-                        and (holding_days or 0) <= self._config.rank_grace_days
+            position_lots = lots.get(instrument, [])
+            target: dict[str, object] | None = None
+            quantity = 0
+            for lot in position_lots or [None]:
+                if lot is not None and str(lot["trade_date"]) >= business_date.isoformat():
+                    ignored.append({"instrument": instrument, "reason": "T_PLUS_ONE"})
+                    break
+                version_id = lot["model_version_id"] if lot else None
+                if version_id is not None and int(version_id) not in contracts:
+                    metrics = self._state_store.model_version_metrics(int(version_id))
+                    contracts[int(version_id)] = dict(metrics.get("timeContract") or {})
+                contract = contracts.get(int(version_id), {}) if version_id is not None else {}
+                window = tuple(contract.get("sellWindow", self._strategy.sell_window))
+                if not time.fromisoformat(str(window[0])) <= decision_time < time.fromisoformat(str(window[1])):
+                    ignored.append({"instrument": instrument, "reason": "OUTSIDE_SOURCE_SELL_WINDOW"})
+                    break
+                if lot is None or not contract:
+                    decision = PositionExitDecision(True, "UNATTRIBUTED_AVAILABLE_POSITION", 0)
+                    remaining = position.available_quantity if lot is None else int(lot["filled_quantity"]) - int(lot["matched_quantity"])
+                else:
+                    buy_date = date.fromisoformat(str(lot["trade_date"]))
+                    history = self._state_store.execution_rank_history(
+                        int(version_id), instrument, buy_date, business_date, str(window[0])
+                    ) if contract["holdingPolicy"] != "FIXED_NEXT_TRADING_DAY" else {}
+                    grace_used = 0
+                    for day in trading_dates_between(buy_date, business_date):
+                        if day <= buy_date or day >= business_date:
+                            continue
+                        rank = history.get(day)
+                        grace_used = 0 if rank is not None and rank <= int(contract["retainRankLimit"]) else grace_used + 1
+                    remaining = int(lot["filled_quantity"]) - int(lot["matched_quantity"])
+                    decision = decide_position_exit(
+                        holding_policy=str(contract["holdingPolicy"]),
+                        holding_days=self._holding_trade_days(buy_date, business_date),
+                        available_quantity=position.available_quantity,
+                        decision_rank=history.get(business_date),
+                        grace_days_used=grace_used,
+                        retain_rank_limit=int(contract["retainRankLimit"]),
+                        fallback_retain_rank_limit=int(contract["fallbackRetainRankLimit"]),
+                        rank_grace_days=int(contract["rankGraceDays"]),
+                        max_holding_days=int(contract["maxHoldingDays"]),
                     )
-                )
-            ):
-                ignored.append(
-                    {
-                        "instrument": instrument,
-                        "executableRank": rank,
-                        "reason": "RANK_RETAINED",
+                if not decision.should_exit:
+                    ignored.append({"instrument": instrument, "reason": decision.reason})
+                    break
+                if target is None:
+                    target = {
+                        "instrument": instrument, "side": "SELL",
+                        "modelVersionId": version_id,
+                        "predictionDate": lot["prediction_date"] if lot else None,
+                        "exitReason": decision.reason, "sellWindow": list(window),
+                        "sourceLots": [],
                     }
-                )
-                continue
-            targets.append(
-                {
-                    "instrument": instrument,
-                    "side": "SELL",
-                    "executableRank": rank,
-                    "holdingDays": holding_days,
-                    "exitReason": (
-                        "MAX_HOLDING_DAYS"
-                        if max_holding_reached
-                        else "RANK_EXIT"
-                    ),
-                    "modelVersionId": int(candidates[0]["model_version_id"]),
-                    "predictionDate": str(candidates[0]["prediction_date"]),
-                }
-            )
-        sell_period = (
-            "下午" if self._strategy.sell_window[0] >= "12:00" else "上午"
-        )
-        LOGGER.info(
-            "%s T+1 卖出目标选择完成：目标数=%d；忽略数=%d",
-            sell_period,
-            len(targets),
-            len(ignored),
-        )
+                target["sellWindow"] = [
+                    max(str(target["sellWindow"][0]), str(window[0])),
+                    min(str(target["sellWindow"][1]), str(window[1])),
+                ]
+                selected_quantity = min(remaining, position.available_quantity - quantity)
+                quantity += selected_quantity
+                target["sourceLots"].append({
+                    "buyDate": lot["trade_date"] if lot else None,
+                    "quantity": selected_quantity,
+                    "modelVersionId": version_id,
+                    "exitReason": decision.reason,
+                })
+                if quantity >= position.available_quantity:
+                    break
+            if target is not None and quantity > 0:
+                target["dailySellQuantityLimit"] = today_fills.get(instrument, 0) + quantity
+                targets.append(target)
         return {
             "businessDate": business_date.isoformat(),
-            "predictionDate": candidates[0]["prediction_date"],
-            "mode": (
-                "AFTERNOON_SELL"
-                if self._strategy.sell_window[0] >= "12:00"
-                else "MORNING_SELL"
-            ),
-            "targets": targets,
-            "ignored": ignored,
+            "predictionDate": None,
+            "mode": "AFTERNOON_SELL" if decision_time >= time(12) else "MORNING_SELL",
+            "targets": targets, "ignored": ignored,
         }
 
-    def _executable_candidate_ranks(
-        self,
-        candidates: list[dict[str, object]],
-        available_cash: Decimal,
-        permission_status: dict[str, str],
-        stock_permission_status: dict[str, str],
-    ) -> dict[str, int]:
-        """按权限、价格和资金过滤候选后重新编号，供退仓线判断。"""
-        ranks: dict[str, int] = {}
-        for candidate in candidates:
-            instrument = normalize_instrument(candidate["instrument"])
-            if self._config.trading_allowed_prefixes and not instrument.startswith(
-                self._config.trading_allowed_prefixes
-            ):
-                continue
-            scope = permission_scope(instrument)
-            if stock_permission_status.get(instrument) == "DENIED" or (
-                stock_permission_status.get(instrument) is None
-                and scope
-                and permission_status.get(scope) == "DENIED"
-            ):
-                continue
-            quote = self._broker.get_five_level_quote(to_broker_code(instrument))
-            ask_price = quote.asks[0] if quote.asks and quote.asks[0] > 0 else None
-            reference_price = (
-                quote.price if quote.price and quote.price > 0 else ask_price
-            )
-            if ask_price is None or reference_price is None or not (
-                Decimal(str(self._config.trading_min_price))
-                <= reference_price
-                <= Decimal(str(self._config.trading_max_price))
-            ):
-                continue
-            if affordable_quantity(
-                available_cash,
-                ask_price,
-                Decimal(str(self._config.trading_order_fee)),
-            ) <= 0:
-                continue
-            ranks[instrument] = len(ranks) + 1
-        return ranks
-
-    def _unsettled_buy_dates(self) -> dict[str, date]:
-        buy_dates: dict[str, date] = {}
-        for order in self._state_store.unsettled_broker_orders():
-            if str(order["direction"]) != "BUY":
-                continue
-            instrument = normalize_instrument(str(order["instrument"]))
-            buy_date = date.fromisoformat(str(order["trade_date"]))
-            existing = buy_dates.get(instrument)
-            if existing is None or buy_date < existing:
-                buy_dates[instrument] = buy_date
-        return buy_dates
-
     def _holding_trade_days(self, buy_date: date, business_date: date) -> int:
-        return count_holding_trade_days(
-            buy_date,
-            business_date,
-        )
+        return count_holding_trade_days(buy_date, business_date)
 
     def _select_afternoon_buy_target(self, business_date: date) -> dict[str, object]:
         """从完整横截面排名选择最高分可买目标，不保存五档价格和委托数量。"""
@@ -260,27 +212,6 @@ class LiveTradingOrchestrator:
                     self._target(existing_target, candidate),
                     [],
                 )
-
-        positions = tuple(
-            position
-            for position in self._broker.get_positions()
-            if position.quantity > 0
-        )
-        if positions:
-            retained = [
-                {
-                    "instrument": normalize_instrument(
-                        position.stock_code, position.market
-                    ),
-                    "quantity": position.quantity,
-                    "reason": "POSITION_RETAINED",
-                }
-                for position in positions
-            ]
-            LOGGER.info("下午买入跳过：仍有持仓=%d", len(retained))
-            return self._buy_result(
-                business_date, candidates, None, retained
-            )
 
         permission_status = {
             str(item["scope"]): str(item["status"])
@@ -520,4 +451,4 @@ class LiveTradingOrchestrator:
             "targets": [target] if target else [],
             "rejected": rejected,
         }
-# AI_GENERATE_END--3---------- -----------------------------
+# AI_GENERATE_END--4---------- -----------------------------

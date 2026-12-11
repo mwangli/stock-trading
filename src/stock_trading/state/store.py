@@ -1,4 +1,4 @@
-# AI_GENERATE_START------------------ ------------------------------------------------------------------------------
+# AI_GENERATE_START------------------- ------------------------------------------------------------------------------
 
 from __future__ import annotations
 
@@ -1228,6 +1228,46 @@ class StateStore(SQLiteStateDatabase):
         LOGGER.info("委托状态匹配完成：活动意图=%d；成功匹配=%d；全部意图=%d", len(intents), len(matched_clients), len(rows))
         return [dict(row) for row in rows]
 
+    def model_version_metrics(self, model_version_id: int) -> dict[str, Any]:
+        self.initialize()
+        with self._connect() as connection:
+            row = connection.execute(
+                "SELECT metrics_json FROM model_version WHERE id = ?",
+                (model_version_id,),
+            ).fetchone()
+        return json.loads(row["metrics_json"]) if row is not None else {}
+
+    def execution_rank_history(
+        self,
+        model_version_id: int,
+        instrument: str,
+        buy_date: date,
+        business_date: date,
+        decision_time: str,
+    ) -> dict[date, int | None]:
+        self.initialize()
+        with self._connect() as connection:
+            rows = connection.execute(
+                """
+                SELECT execution_date,
+                       MAX(CASE WHEN instrument = ? THEN stable_rank END) AS decision_rank
+                FROM prediction_rank
+                WHERE model_version_id = ? AND execution_date > ?
+                  AND execution_date <= ? AND ranking_contract_version = ?
+                  AND (generated_at IS NULL OR julianday(generated_at) <=
+                       julianday(execution_date || ' ' || ? || ':00+08:00'))
+                GROUP BY execution_date ORDER BY execution_date
+                """,
+                (
+                    instrument, model_version_id, buy_date.isoformat(),
+                    business_date.isoformat(), RANKING_CONTRACT_VERSION, decision_time,
+                ),
+            ).fetchall()
+        return {
+            date.fromisoformat(row["execution_date"]): row["decision_rank"]
+            for row in rows
+        }
+
     def latest_model_version_id(self, model_id: str) -> int | None:
         """返回稳定模型 ID 最近一次实际训练制品主键。"""
         self.initialize()
@@ -1824,4 +1864,4 @@ def _research_result_row(row: sqlite3.Row) -> dict[str, Any]:
     return payload
 
 
-# AI_GENERATE_END------------------ ------------------------------------------------------------------------------
+# AI_GENERATE_END------------------- ------------------------------------------------------------------------------

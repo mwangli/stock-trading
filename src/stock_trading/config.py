@@ -1,4 +1,5 @@
-# AI_GENERATE_START----5----------- ---------------------------------------------------------
+# AI_GENERATE_START----6----------- ---------------------------------------------------------
+
 from __future__ import annotations
 
 import logging
@@ -48,7 +49,7 @@ REQUIRED_ENV_NAMES = (
 _LOADED_ENV_ROOTS: set[Path] = set()
 
 # 共享交易时间约定；不含数据访问或执行副作用。
-TRADING_TIME_CONTRACT = "full-cross-sectional-rank-v3"
+TRADING_TIME_CONTRACT = "full-cross-sectional-rank-v4"
 WINDOW_CONTRACT = "full-day-minute5-v4"
 SELL_START = time(9, 30)
 SELL_END = time(11, 30)
@@ -330,4 +331,4 @@ def _env_float(name: str, default: float) -> float:
         return float(value)
     except ValueError:
         raise ValueError(f"环境变量 {name} 必须是数字") from None
-# AI_GENERATE_END----5----------- ---------------------------------------------------------
+# AI_GENERATE_END----6----------- ---------------------------------------------------------

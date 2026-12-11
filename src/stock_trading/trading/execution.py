@@ -1,4 +1,5 @@
-# AI_GENERATE_START--- ----------------------------------
+# AI_GENERATE_START---- ----------------------------------
+
 from __future__ import annotations
 
 import logging
@@ -74,6 +75,7 @@ class OrderExecutionOrchestrator:
         self, business_date: date, target: dict[str, object]
     ) -> dict[str, object]:
         """在固定执行窗口内按时间紧迫度策略处理一个买入或卖出目标。"""
+        target = {**target, "businessDate": business_date.isoformat()}
         instrument = str(target["instrument"])
         side = str(target["side"])
         start_time, _ = self._execution_window(side)
@@ -317,6 +319,15 @@ class OrderExecutionOrchestrator:
                 (item for item in positions if item.stock_code == stock_code), None
             )
             quantity = position.available_quantity if position else 0
+            if "dailySellQuantityLimit" in target:
+                sold_quantity = sum(
+                    int(order.filled_quantity or 0)
+                    for order in self._broker.get_today_orders()
+                    if order.direction == "SELL" and order.stock_code == stock_code
+                    and order.order_time is not None
+                    and order.order_time.date().isoformat() == target["businessDate"]
+                )
+                quantity = min(quantity, int(target["dailySellQuantityLimit"]) - sold_quantity)
             if quantity <= 0:
                 return None, "NO_AVAILABLE_QUANTITY"
         else:
@@ -641,4 +652,4 @@ def _is_permission_denial(message: str) -> bool:
         keyword in normalized
         for keyword in ("无权限", "没有权限", "未开通", "禁止交易", "不允许交易")
     )
-# AI_GENERATE_END--- ----------------------------------
+# AI_GENERATE_END---- ----------------------------------

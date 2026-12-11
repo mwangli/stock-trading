@@ -1,4 +1,5 @@
-# AI_GENERATE_START-------------------- ----------------------------------------
+# AI_GENERATE_START--------------------- ----------------------------------------
+
 from __future__ import annotations
 
 import logging
@@ -215,10 +216,21 @@ def build_labels(
         return pd.Series(index=calendar, dtype="float32", name="label")
     if spec.strategy.price_benchmark == "daily-vwap":
         return _daily_vwap_labels(observation, calendar)
-    if spec.data_level == "L2" and spec.strategy.price_benchmark == "window-vwap":
-        return _minute5_window_labels(observation, calendar)
-    if spec.data_level == "L3" and spec.strategy.price_benchmark == "window-vwap":
-        return _minute1_morning_labels(observation, calendar)
+    if spec.strategy.price_benchmark == "window-vwap":
+        if (
+            spec.strategy.execution_date_offset == 1
+            and spec.strategy.sell_window == ("09:30", "11:30")
+            and spec.strategy.buy_window == ("14:00", "15:00")
+        ):
+            if "dynamic-holding-value" in spec.strategy.label_contract:
+                return _minute5_dynamic_labels(observation, calendar)
+            return _minute5_window_labels(observation, calendar)
+        if (
+            spec.strategy.execution_date_offset == 0
+            and spec.strategy.sell_window == ("13:00", "14:00")
+            and spec.strategy.buy_window == ("14:00", "15:00")
+        ):
+            return _minute1_morning_labels(observation, calendar)
     raise ValueError(
         f"当前阶段不支持的特征与标签策略组合：{spec.data_level}/"
         f"{spec.strategy.strategy_id}"
@@ -366,7 +378,7 @@ def _minute5_window_labels(
         "sell_locked",
     }
     if not required.issubset(observation.columns):
-        raise ValueError("L2 标签缺少完整日、买卖窗口或涨跌停锁死字段")
+        raise ValueError("窗口标签缺少完整信号日、买卖窗口或涨跌停锁死字段")
     full_complete = observation["full_complete"].reindex(calendar).fillna(False)
     buy_complete = observation["buy_complete"].reindex(calendar).shift(-1).fillna(False)
     sell_complete = observation["sell_complete"].reindex(calendar).shift(-2).fillna(False)
@@ -428,7 +440,7 @@ def _minute5_horizon_labels(
         "sell_locked",
     }
     if not required.issubset(observation.columns):
-        raise ValueError("L2 标签缺少完整日、买卖窗口或涨跌停锁死字段")
+        raise ValueError("窗口标签缺少完整信号日、买卖窗口或涨跌停锁死字段")
     full_complete = observation["full_complete"].reindex(calendar).fillna(False)
     buy_complete = observation["buy_complete"].reindex(calendar).shift(-1).fillna(False)
     buy_locked = observation["buy_locked"].reindex(calendar).shift(-1).fillna(True)
@@ -810,6 +822,36 @@ class QlibBinaryStore:
         factors = self._market_store.read_factors(code).set_index("operate_date")
         adjusted = self._same_day_daily_features(daily, factors)
         if self._feature_frequency == "daily":
+            windows_frame = self._market_store.read_minute_summaries(
+                code, start_date, end_date
+            )
+            if windows_frame.empty:
+                windows = pd.DataFrame(
+                    index=adjusted.index,
+                    columns=(
+                        "buy_complete", "sell_complete", "buy_vwap",
+                        "sell_vwap", "buy_low", "sell_high",
+                    ),
+                )
+            else:
+                windows = windows_frame.set_index("trade_date")
+                require_window_contract(windows)
+            windows = windows.reindex(adjusted.index)
+            adjusted["full_complete"] = True
+            for side in ("buy", "sell"):
+                adjusted[f"{side}_complete"] = (
+                    windows[f"{side}_complete"].fillna(False).astype(bool)
+                )
+                adjusted[f"{side}_vwap"] = pd.to_numeric(
+                    windows[f"{side}_vwap"], errors="coerce"
+                ) * adjusted["factor"]
+            raw = daily.reindex(adjusted.index)
+            adjusted["buy_locked"] = _window_locked(
+                code, raw, windows["buy_low"], 1
+            )
+            adjusted["sell_locked"] = _window_locked(
+                code, raw, windows["sell_high"], -1
+            )
             return self._attach_basic_features(code, adjusted)
 
         if self._feature_frequency == "minute1_morning":
@@ -1257,4 +1299,4 @@ class QlibBinaryStore:
             raise
         shutil.rmtree(backup, ignore_errors=True)
 
-# AI_GENERATE_END-------------------- ----------------------------------------
+# AI_GENERATE_END--------------------- ----------------------------------------

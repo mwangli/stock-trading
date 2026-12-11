@@ -1,4 +1,5 @@
-# AI_GENERATE_START---5------------------------------------------------------------
+# AI_GENERATE_START---6------------------------------------------------------------
+
 from __future__ import annotations
 
 import json
@@ -120,55 +121,15 @@ class MultiSlotPortfolioBacktester(PortfolioBacktester):
                 holding_days = self._holding_trade_days(
                     position.buy_date, trade_date
                 )
-                fixed_horizon = (
-                    self._model_spec.strategy.holding_policy
-                    == "FIXED_NEXT_TRADING_DAY"
-                )
-                executable_rank = (
-                    self._position_executable_rank(
-                        candidates,
-                        position.instrument,
-                        prediction_timestamp.date(),
-                        trade_date,
-                        cash + position.buy_notional,
-                        set(),
-                    )
-                    if not fixed_horizon and candidates is not None
+                decision_rank = (
+                    self._position_decision_rank(candidates, position.instrument)
+                    if self._model_spec.strategy.holding_policy != "FIXED_NEXT_TRADING_DAY"
                     else None
                 )
-                predicted_horizon_reached = (
-                    self._model_spec.data_level == "L2"
-                    and "dynamic-holding-value"
-                    in self._model_spec.strategy.label_contract
-                    and holding_days >= position.target_holding_days
+                exit_decision = self._position_exit_decision(
+                    position, holding_days, decision_rank
                 )
-                max_holding_reached = (
-                    fixed_horizon
-                    or predicted_horizon_reached
-                    or holding_days >= self._config.max_holding_days
-                )
-                if (
-                    executable_rank is not None
-                    and executable_rank <= self._config.retain_rank_limit
-                ):
-                    position.rank_grace_days_used = 0
-                should_retain = (
-                    not max_holding_reached
-                    and executable_rank is not None
-                    and (
-                        executable_rank <= self._config.retain_rank_limit
-                        or (
-                            executable_rank
-                            <= self._config.fallback_retain_rank_limit
-                            and self._config.rank_grace_days > 0
-                            and position.rank_grace_days_used
-                            < self._config.rank_grace_days
-                        )
-                    )
-                )
-                if should_retain:
-                    if executable_rank > self._config.retain_rank_limit:
-                        position.rank_grace_days_used += 1
+                if not exit_decision.should_exit:
                     retained_position_days += 1
                     retained_positions.append(position)
                     continue
@@ -185,20 +146,12 @@ class MultiSlotPortfolioBacktester(PortfolioBacktester):
                     retained_positions.append(position)
                     continue
                 cash += sale["sellNotional"]
-                if fixed_horizon:
-                    exit_reason = "FIXED_HORIZON"
-                elif predicted_horizon_reached:
-                    exit_reason = "PREDICTED_HORIZON"
-                elif max_holding_reached:
-                    exit_reason = "MAX_HOLDING_DAYS"
-                else:
-                    exit_reason = "RANK_EXIT"
                 trade = _trade_record(
                     position,
                     sale,
-                    executable_rank,
+                    decision_rank,
                     holding_days,
-                    exit_reason,
+                    exit_decision.reason,
                 )
                 trades.append(trade)
                 realized_gross_profit += float(trade["grossPnl"])
@@ -359,4 +312,4 @@ def run_optimized_portfolio_backtest(
     ).run(artifact_dir)
 
 
-# AI_GENERATE_END---5------------------------------------------------------------
+# AI_GENERATE_END---6------------------------------------------------------------

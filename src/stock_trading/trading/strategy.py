@@ -1,4 +1,5 @@
-# AI_GENERATE_START --------
+# AI_GENERATE_START ---------
+
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -84,4 +85,45 @@ def permission_scope(instrument: str | None) -> str | None:
         return "SZ_GEM"
     return None
 
-# AI_GENERATE_END --------
+@dataclass(frozen=True)
+class PositionExitDecision:
+    should_exit: bool
+    reason: str
+    grace_days_used: int
+
+
+def decide_position_exit(
+    *,
+    holding_policy: str,
+    holding_days: int,
+    available_quantity: int,
+    decision_rank: int | None,
+    grace_days_used: int,
+    retain_rank_limit: int,
+    fallback_retain_rank_limit: int,
+    rank_grace_days: int,
+    max_holding_days: int,
+    target_holding_days: int | None = None,
+) -> PositionExitDecision:
+    if available_quantity <= 0:
+        return PositionExitDecision(False, "NO_AVAILABLE_QUANTITY", grace_days_used)
+    if holding_days <= 0:
+        return PositionExitDecision(False, "T_PLUS_ONE", grace_days_used)
+    if holding_policy == "FIXED_NEXT_TRADING_DAY":
+        return PositionExitDecision(True, "FIXED_HORIZON", grace_days_used)
+    if target_holding_days is not None and holding_days >= target_holding_days:
+        return PositionExitDecision(True, "PREDICTED_HORIZON", grace_days_used)
+    if holding_days >= max_holding_days:
+        return PositionExitDecision(True, "MAX_HOLDING_DAYS", grace_days_used)
+    if decision_rank is not None and decision_rank <= retain_rank_limit:
+        return PositionExitDecision(False, "RANK_RETAINED", 0)
+    if (
+        decision_rank is not None
+        and decision_rank <= fallback_retain_rank_limit
+        and grace_days_used < rank_grace_days
+    ):
+        return PositionExitDecision(False, "RANK_GRACE", grace_days_used + 1)
+    return PositionExitDecision(True, "RANK_EXIT", grace_days_used + 1)
+
+
+# AI_GENERATE_END ---------

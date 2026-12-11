@@ -1,4 +1,5 @@
-# AI_GENERATE_START-----4----------- ----------
+# AI_GENERATE_START-----5----------- ----------
+
 from __future__ import annotations
 
 import hashlib
@@ -56,7 +57,8 @@ class ModelSpec:
 
     @property
     def label_horizon(self) -> int:
-        return 3 if self.data_level == "L2" and "dynamic-holding-value" in self.strategy.label_contract else 1
+        exit_span = 3 if "dynamic-holding-value" in self.strategy.label_contract else 1
+        return self.strategy.execution_date_offset + exit_span
 
     @property
     def label_name(self) -> str:
@@ -68,16 +70,18 @@ class ModelSpec:
 
 
 L1_STRATEGY = StrategySpec(
-    strategy_id="T1_ALL_SELL_ALL_BUY",
-    display_name="全天先卖后买、日均价 T+1",
-    label_contract="daily_vwap(D+2) / daily_vwap(D+1) - 1",
+    strategy_id="T1_AM_SELL_PM_BUY",
+    display_name="日线收盘信号、次日下午买入再下一交易日上午卖出 T+1",
+    label_contract=(
+        "sell_vwap(D+2,09:30-11:30) / buy_vwap(D+1,14:00-15:00) - 1"
+    ),
     signal_timing="after-close",
     rank_ready_time="15:00",
     execution_date_offset=1,
-    sell_window=("09:30", "15:00"),
-    buy_window=("09:30", "15:00"),
-    price_benchmark="daily-vwap",
-    holding_policy="RANK_EXIT_OR_MAX_HOLD",
+    sell_window=("09:30", "11:30"),
+    buy_window=("14:00", "15:00"),
+    price_benchmark="window-vwap",
+    holding_policy="FIXED_NEXT_TRADING_DAY",
 )
 L2_STRATEGY = StrategySpec(
     strategy_id="T1_AM_SELL_PM_BUY",
@@ -166,7 +170,7 @@ L1_RANKING_MODEL = ModelSpec(
     algorithm="LightGBM",
     feature_frequency="daily",
     feature_set="DailyAlpha158Basic",
-    business_description="全天先卖后买、日均价 T+1 的 LightGBM 横截面排序模型",
+    business_description="日线收盘信号、次日下午买入再下一交易日上午卖出 T+1 的 LightGBM 横截面排序模型",
     algorithm_parameters=dict(ALGORITHMS["LightGBM"]),
     training_objective="ranking",
     required_fields=("daily", "basic", "factor"),
@@ -179,7 +183,7 @@ L1_ENSEMBLE_MODEL = ModelSpec(
     algorithm="Ensemble",
     feature_frequency="daily",
     feature_set="DailyAlpha158Basic",
-    business_description="全天先卖后买、日均价 T+1 的 LightGBM/XGBoost 排名集成模型",
+    business_description="日线收盘信号、次日下午买入再下一交易日上午卖出 T+1 的 LightGBM/XGBoost 排名集成模型",
     algorithm_parameters={
         "members": {
             "LightGBM": dict(ALGORITHMS["LightGBM"]),
@@ -309,7 +313,7 @@ def resolve_model_spec(value: str | None) -> ModelSpec:
         ) from None
 
 
-QLIB_CONTRACT_VERSION = "21"
+QLIB_CONTRACT_VERSION = "22"
 RANKING_CONTRACT_VERSION = "full-cross-sectional-rank-v1"
 MIN_QLIB_TRADING_DAYS = 63
 
@@ -360,4 +364,4 @@ def expected_qlib_contract(spec: ModelSpec) -> str:
     return f"{QLIB_CONTRACT_VERSION}:{spec.dataset_id}:{strategy_contract_hash(spec)}"
 
 
-# AI_GENERATE_END-----4----------- ----------
+# AI_GENERATE_END-----5----------- ----------
