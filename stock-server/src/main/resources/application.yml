@@ -21,7 +21,7 @@ server:
 console:
   data-dir: ${STOCK_TRADING_DATA_DIR:data}
   task-log: ${STOCK_TASK_LOG:data/logs/stock-trading.log}
-  document-roots: ${STOCK_DOCUMENT_ROOTS:README.md}
+  document-roots: ${STOCK_DOCUMENT_ROOTS:README.md,documents}
   core:
     url: ${STOCK_CORE_URL:http://stock-core:8765}
     token: ${STOCK_CORE_TOKEN:}

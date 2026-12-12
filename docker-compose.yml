@@ -37,7 +37,7 @@ services:
       CONSOLE_COOKIE_SECURE: ${CONSOLE_COOKIE_SECURE:-false}
       STOCK_TRADING_DATA_DIR: /runtime/data
       STOCK_TASK_LOG: /runtime/data/logs/stock-trading.log
-      STOCK_DOCUMENT_ROOTS: /app/documents/README.md
+      STOCK_DOCUMENT_ROOTS: /app/documents
       STOCK_CORE_URL: http://stock-core:8765
       STOCK_CORE_TOKEN: ${STOCK_CORE_TOKEN:?Configure STOCK_CORE_TOKEN in the root environment}
       AGENT_ENABLED: "false"

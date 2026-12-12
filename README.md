@@ -1,125 +1,91 @@
-<!-- AI_GENERATE_START------------------------------------------------------------------------------------------------------------------ -->
-<div align="center">
+<!-- AI_GENERATE_START------------------------------------------------------------------------------------------------------------------- -->
 
 # stock-trading
 
-**独立部署的 A 股 T+1 量化研究与自动交易系统**
+**A 股 T+1 研究与交易验证项目：一个 Python 业务核心，四个独立构建模块。**
 
-从行情数据、模型训练、股票排名到实盘交易、订单结算与收益复盘，以一组清晰的命令完成完整交易闭环。
+[文档工作台](documents/index.md) · [项目源码](https://github.com/mwangli/stock-trading/tree/master) · [版本发布](https://github.com/mwangli/stock-trading/releases)
 
-[文档工作台](http://117.72.216.67/docs) · [项目源码](https://github.com/mwangli/stock-trading/tree/stock-trading) · [版本发布](https://github.com/mwangli/stock-trading/releases)
+## 项目组成
 
-</div>
+| 模块 | 职责 |
+|---|---|
+| `stock-core` | Python 3.11–3.12：行情、研究、完整排名、交易执行、券商事实、SQLite 与受限任务执行器 |
+| `stock-server` | Java 17：认证、只读查询、受限 Python 命令调用与模型包上传，不重写交易规则 |
+| `stock-web` | React：服务器操作台、PC/移动端查询、共享研究界面与文档工作台 |
+| `stock-desktop` | Windows Tauri 薄壳：复用研究界面，通过受限进程调用本地 Python，不运行 Java 或本地 HTTP 服务 |
 
-<p align="center">
-  <img src="stock-cli-demo.gif" alt="stock-trading CLI 帮助和自动补全演示" width="80%">
-</p>
+统一维护与发布分支为 `master`。Python 可以独立使用；标准服务器部署使用 Web、Java、Python 三个容器，不再维护旧双分支、双数据库或 Java 交易引擎。
 
-> **独立运行**：本项目不依赖 Web 服务即可部署和完成交易闭环。`stock-web` 只是可选的可视化增强模块，不参与本项目的数据、模型与交易执行。
-
-## 核心能力
-
-- **数据准备**：采集股票基础信息、日线、复权因子与分钟行情，沉淀为本地 Parquet 与 Qlib 数据。
-- **模型研究**：完成特征准备、模型训练、评估、回测与版本化管理。
-- **排名交易**：生成完整横截面排名，按 T+1 规则执行持仓轮换、买入与卖出。
-- **订单闭环**：同步券商成交事实，结算已完成交易并汇总真实已实现收益。
-- **复盘维护**：依据月度表现判断模型状态，配套数据清理和本地/服务器同步能力。
-
-## 命令
-
-所有能力使用同一个入口：
+## 数据与交易主线
 
 ```text
-stock <action> [options]
+BaoStock → raw Parquet → derived → Qlib / Alpha158 → 模型训练与回测
+→ 完整横截面排名 → 确定性买卖 → 券商订单/成交事实 → SQLite 已实现收益 → 复盘
 ```
 
-| 类型 | 命令 |
-| --- | --- |
-| 数据 | `data-collect`、`data-generate` |
-| 模型 | `model-prepare`、`model-train`、`model-rank`、`model-backtests`、`model-stability`、`model-evaluate` |
-| 交易 | `trade-buy`、`trade-sell` |
-| 券商 | `broker-check`、`broker-sync` |
-| 运维 | `system-clean`、`system-pull`、`system-push` |
+- 本地负责研究、训练、回测和导出选定模型；服务器负责增量数据、推理、交易、事实同步和复盘，不开放远程训练、回测。
+- 默认研究切分为交易日顺序的 `70:15:15`，并按标签跨度隔离段尾样本，不是随机切分。
+- L1/L2 默认合同：D 日收盘信号，D+1 交易日 14:00–15:00 买入，D+2 交易日 09:30–11:30 卖出。L3 是另一研究合同，不能套用上午卖出的默认调度。
+- 模型只输出完整排名；交易逐个检查前缀、券商权限、实时五档、价格和资金。不设置信度阈值、固定 Top5 上限或主动空仓规则。
+- 每次报价尝试有独立 `clientOrderId`；`SUBMITTED`、`REJECTED`、`UNKNOWN` 不可混用，通信不确定不代表拒单或成交。
 
-查看完整参数：
+详细规则见 [模型与排名](documents/02-business/model-and-ranking.md)、[T+1 交易闭环](documents/02-business/t1-trading-loop.md)。
 
-```bash
-stock --help
-stock data-collect --help
-stock trade-buy --help
-```
+## 收益与证据边界
 
-## 完整交易闭环
+研究评价使用**不扣固定买卖费用、不叠加假设滑点的毛收益与毛回撤**。真实交易收益只按券商成交数量 FIFO 匹配买入成本与卖出事实，未卖出部分、浮盈、入金和出金不算已实现策略收益。
 
-```text
-行情采集 -> derived 数据生成 -> Qlib 数据准备 -> 模型训练与回测 -> 横截面排名
-        -> 卖出 / 买入 -> 券商订单同步 -> 已实现收益 -> 模型复盘
-```
-`model-prepare` 准备全部数据集，`model-train` 默认训练全部已配置模型；`model-rank` 和 `model-stability` 可用 `--model` 指定研究模型，省略时使用 `.env` 中的 `STOCK_TRADING_ACTIVE_MODEL`。交易与复盘始终使用当前激活模型。
-数据处理分为三个阶段：
+当前源码在券商费用缺失时仍有 `trading_order_fee` 回退，因此不能把所有净收益称为“真实税费已完整核验”。当前线上模型复盘返回 `WARMUP` 或 `REVIEW`，未登记可信策略本金与资金流时不生成策略收益率、回撤或据此自动触发重训；历史回测的百分比不能代替现行合同的结果。
 
-- `data-collect`：采集并保存外部行情等 raw 原始数据。
-- `data-generate`：基于 raw 数据生成可复用的 derived 派生数据，例如股票、日线、基础指标、复权因子和分钟汇总数据。
-- `model-prepare`：只读取 derived 数据，转换为模型使用的 Qlib 数据，不直接依赖 raw 数据。
+见 [收益核算与模型评价](documents/02-business/performance-evaluation.md)、[历史组合回测报告](documents/02-business/model-combination-backtest-report.md)。
 
-系统将模型评分与交易执行分离：模型对全部有效股票生成完整横截面 `modelRank`，并仅使用历史排名形成平滑后的 `stableRank`；交易层再按券商权限、允许前缀、实时五档、价格和资金过滤并生成 `executableRank`。买入从最高可执行排名开始依次检查，当前候选不可执行时继续后续排名，不设置固定候选数量上限。持仓是否保留或淘汰只由过滤后的可执行排名、宽限日和最大持仓日决定。
+## 本地快速开始
 
-回测使用与实时交易一致的完整排名顺序，并通过 `--retain-rank-limit`、`--fallback-retain-rank-limit`、`--rank-grace-days` 和 `--max-holding-days` 描述持仓规则。`--slippage-bps` 与 `--order-fee` 用于成本压力情景，不改变模型原始排名。
-
-`model-stability` 采用 24 个月训练、6 个月验证、6 个月测试、每 3 个月滚动的 walk-forward 合同。模型至少取得 12 个有效收益月份和 100 笔闭合交易后才结束 `WARMUP`；回撤不超过 20% 可保持，20% 至 30% 进入风险观察，超过 30% 触发重新评估或重训。
-
-## 消息推送
-
-配置 `DEVICE_KEY` 后，交易执行结果和系统异常会推送到移动端。消息包含任务、时间、原因和诊断线索，便于在离开服务器时快速了解运行状态；推送失败只记录本地警告，不改变原任务结果。
-
-## 快速开始
-
-项目支持 Python `3.11-3.12`，推荐使用 Python 3.12。
+在仓库根目录准备 Python 环境，依赖事实源为 `stock-core/pyproject.toml`：
 
 ```powershell
 uv python install 3.12
 uv venv --python 3.12 .venv
-uv pip install --python .venv\Scripts\python.exe -e .
-.venv\Scripts\activate
-stock --help
+uv pip install --python .venv/Scripts/python.exe -e ./stock-core
 ```
 
-Ubuntu 使用同一个入口：
+Windows 无需激活虚拟环境即可查询帮助：
 
-```bash
-uv venv --python 3.12 .venv
-uv pip install --python .venv/bin/python -e .
-source .venv/bin/activate
-stock --help
+```powershell
+.venv/Scripts/stock.exe --help
 ```
 
-项目可通过 Cron 串行调度数据更新、排名、交易、订单同步、复盘和清理任务，也可以按需手动执行。
+Linux 的 Python 和命令路径对应 `.venv/bin/python`、`.venv/bin/stock`。`STOCK_TRADING_HOME` 可显式指定运行根；默认 Windows 使用源码根目录，Linux 使用 `$HOME/stock-trading`。凭据只放运行根 `*.env`，不得写日志、文档、SQLite 或版本库。
 
-## 自动补全
+## 当前命令入口
 
-补全不是 `stock` 的业务动作，而是部署脚本提供的 Shell 配置。
+| 场景 | 入口 |
+|---|---|
+| 行情与数据 | `stock data-collect`、`stock data-generate`、`stock model-prepare` |
+| 本地研究 | `stock model-train`、`stock model-backtests`、`stock model-stability`、`stock model-research` |
+| 排名与评价 | `stock model-rank`、`stock model-evaluate` |
+| 交易与事实 | `stock trade-buy`、`stock trade-sell`、`stock broker-sync` |
+| 权限探测 | `stock broker-check`，涉及真实券商委托探测，不作为页面或部署验收步骤 |
+| 运维 | `stock system-clean`、`stock system-pull`、`stock system-push` |
+| 结构化受限运行时 | `stock-core-task`、`stock-core-serve`；可用动作以 `runtime/catalog.py` 为准 |
 
-- Windows PowerShell 7：点源 `.github/script/stock-completion.ps1`，或将点源命令加入 `$PROFILE`。
-- Ubuntu：发布安装脚本会复制 Bash 补全并自动加入当前用户的 `~/.bashrc`。
-- PowerShell 已将 Tab 设置为候选菜单，输入 `stock model-train --` 后可直接看到全部参数。
+桌面“新建完整研究”的结构化参数不是 `stock model-research` 的 CLI 参数，后者通过 `--config`、`--list`、`--show`、`--compare` 等管理研究记录。不要将两种接口混写。服务器 `STOCK_CORE_MODE=server` 下的 `stock` 负责提交固定目录任务，提交成功不等于任务执行成功。
 
-服务器部署完成后重新登录，或执行：
+## 发布与日常调度
 
-```bash
-source ~/.bashrc
-```
+沿 `.github/workflows/ci-cd.yml` 构建；推送 `master` 只检查和生成制品，正式部署需要手工触发并设置 `deploy=true`，按 `modules` 选择服务。页面修改不要求重启交易容器，不使用本地构建上传的旁路替代 CI/CD。
 
-## 技术概览
+操作系统 Cron 使用上海时区：09:30 `trade-sell`，14:00 `trade-buy`，16:10 `after-close`，20:20 `order-review`，周日 03:00 `system-clean`。交易入口可能提交真实委托，不应为验证文档而执行。
 
-`Python` · `Typer` · `Qlib` · `LightGBM` · `Parquet` · `SQLite`
+- [快速部署手册](documents/04-operations/quick-deployment-guide.md)
+- [发布、容器与数据挂载](documents/04-operations/deployment-and-data-mounts.md)
+- [本地开发与源码验证](documents/04-operations/local-development.md)
 
-运行数据、模型制品和交易状态均保存在本地目录中；实时资金、持仓、委托与成交结果以券商返回为准。
+## 文档与验证状态
 
-## 项目边界
+文档工作台源为 `documents/`：系统、业务、代码、运维、架构决策和设计演进六类；README 保留总览，不替代完整文档。2026-12-12 从历史 `703378ae` 恢复 24 篇主题并按四模块代码更新，历史研究单独标记。
 
-- 本项目专注数据、模型、排名、交易、结算与复盘，不包含 Web 页面。
-- Web 控制台可作为独立的只读可视化增强模块接入，但不是安装、部署或运行前提。
-- 模型输出不等于成交结果，任何真实交易仍需满足券商权限、资金、价格与市场规则。
-- 本项目用于技术研究与自动化验证，不构成投资建议。
+`SOURCE_VERIFIED` 仅表示按源码核对；构建、测试、页面运行、服务器容器和真实交易必须分别举证。本次文档恢复不包含模型训练、回测重跑或真实交易验证，不构成投资建议。
 
 <!-- AI_GENERATE_END------------------------------------------------------------------------------------------------------------------- -->

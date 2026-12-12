@@ -13,6 +13,7 @@ FROM eclipse-temurin:17-jre-jammy
 WORKDIR /app
 COPY --from=backend-build /workspace/stock-server/target/app.jar /app/app.jar
 COPY README.md /app/documents/README.md
+COPY documents/ /app/documents/
 
 EXPOSE 8080
 
