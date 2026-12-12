@@ -1,8 +1,8 @@
-// AI_GENERATE_START------
+// AI_GENERATE_START-------
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { commandError, invokeLocalCore, isRunning, localCommandTransport, type CommandCatalog, type CommandRequest, type CommandRun, type CoreActivity, type CoreEnvironment, type LocalCoreSettings, type ParameterValue } from '../commands/transport';
-import type { ParquetFileMetadata, ParquetInventory, ResearchSnapshot } from './types';
+import { commandError, createLocalCoreChannel, invokeLocalCore, isRunning, localCommandTransport, type CommandCatalog, type CommandRequest, type CommandRun, type CoreActivity, type CoreEnvironment, type LocalCoreSettings, type ParameterValue } from '../commands/transport';
+import type { ParquetDiscoveryEvent, ParquetDiscoverySummary, ParquetFileMetadata, ParquetInventory, ParquetPreviewData, ResearchDataFile, ResearchSnapshot } from './types';
 
 const readPending = (key: string): CommandRequest | null => {
   try {
@@ -21,6 +21,14 @@ const createRequestId = () => {
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
 };
 
+const fileFingerprint = (root: string, file: ResearchDataFile) => JSON.stringify([root, file.path, file.size, file.modifiedNs]);
+
+const cacheResult = <T,>(cache: Map<string, T>, key: string, value: T, limit: number) => {
+  cache.delete(key);
+  cache.set(key, value);
+  while (cache.size > limit) cache.delete(cache.keys().next().value!);
+};
+
 export function useResearchCore(settings: LocalCoreSettings) {
   const transport = useMemo(() => localCommandTransport(settings), [settings]);
   const configured = Boolean(settings.projectDir);
@@ -30,7 +38,8 @@ export function useResearchCore(settings: LocalCoreSettings) {
   const [snapshot, setSnapshot] = useState<ResearchSnapshot | null>(null);
   const [inventory, setInventory] = useState<ParquetInventory | null>(null);
   const [scanning, setScanning] = useState(false);
-  const [metadataProgress, setMetadataProgress] = useState<{ completed: number; total: number } | null>(null);
+  const [browsing, setBrowsing] = useState(false);
+  const [fileReads, setFileReads] = useState(0);
   const [scanError, setScanError] = useState('');
   const [activities, setActivities] = useState<CoreActivity[]>([]);
   const [runs, setRuns] = useState<CommandRun[]>([]);
@@ -46,6 +55,12 @@ export function useResearchCore(settings: LocalCoreSettings) {
   const previouslyRunning = useRef(false);
   const scanInFlight = useRef(false);
   const scanGeneration = useRef(0);
+  const inventoryRef = useRef(inventory);
+  inventoryRef.current = inventory;
+  const metadataCache = useRef(new Map<string, ParquetFileMetadata>());
+  const previewCache = useRef(new Map<string, ParquetPreviewData>());
+  const metadataRequests = useRef(new Map<string, Promise<ParquetFileMetadata>>());
+  const previewRequests = useRef(new Map<string, Promise<ParquetPreviewData>>());
   const hasRunning = runs.some((run) => isRunning(run.status));
   const ready = connected && configured && environment?.available === true && catalog?.environment === 'local' && snapshot !== null;
 
@@ -62,17 +77,11 @@ export function useResearchCore(settings: LocalCoreSettings) {
 
   const refresh = useCallback(async () => {
     if (!configured) return;
-    scanGeneration.current += 1;
-    scanInFlight.current = false;
-    setScanning(false);
-    setMetadataProgress(null);
     setLoading(true);
     try {
       const nextEnvironment = await invokeLocalCore<CoreEnvironment>(settings, 'core_environment', { refresh: true });
       if (!mounted.current) return;
       setEnvironment(nextEnvironment);
-      setInventory(null);
-      setScanError('');
       if (!nextEnvironment.available) {
         setConnected(false);
         setCatalog(null);
@@ -101,51 +110,145 @@ export function useResearchCore(settings: LocalCoreSettings) {
     }
   }, [configured, settings, transport]);
 
-  const scanFiles = useCallback(async () => {
-    if (!connected || scanInFlight.current) return;
-    scanInFlight.current = true;
+  const browseDirectory = useCallback(async (directory: string) => {
+    if (!configured) return;
     const generation = ++scanGeneration.current;
     const isCurrent = () => mounted.current && generation === scanGeneration.current;
-    let listed = false;
-    setScanning(true);
-    setMetadataProgress(null);
+    const cancel = scanInFlight.current;
+    scanInFlight.current = false;
+    setScanning(false);
+    setBrowsing(true);
     setScanError('');
+    setInventory(null);
     try {
-      const value = await invokeLocalCore<ParquetInventory>(settings, 'core_scan_parquet');
+      if (cancel) await invokeLocalCore(settings, 'core_cancel_parquet_scan');
       if (!isCurrent()) return;
-      listed = true;
-      setInventory(value);
-      const positions = new Map(value.files.map((file, index) => [file.path, index]));
-      for (let offset = 0; offset < value.files.length; offset += 256) {
-        if (!isCurrent()) return;
-        setMetadataProgress({ completed: offset, total: value.files.length });
-        const paths = value.files.slice(offset, offset + 256).map((file) => file.path);
-        const result = await invokeLocalCore<{ files: ParquetFileMetadata[] }>(settings, 'core_parquet_metadata', { paths });
-        if (!isCurrent()) return;
-        setInventory((current) => {
-          if (!current || generation !== scanGeneration.current) return current;
-          const files = current.files.slice();
-          for (const metadata of result.files) {
-            const index = positions.get(metadata.path)!;
-            files[index] = { ...files[index], ...metadata };
-          }
-          return { ...current, files };
-        });
-        setMetadataProgress({ completed: offset + paths.length, total: value.files.length });
-      }
+      const value = await invokeLocalCore<ParquetInventory>(settings, 'core_list_directory', { directory });
+      if (isCurrent()) setInventory({ ...value, files: value.files.map((file) => ({ ...file, ...metadataCache.current.get(fileFingerprint(settings.projectDir, file)) })) });
     } catch (failure) {
-      if (isCurrent()) setScanError(`${listed ? '文件清单已可用，后台识别未完成：' : ''}${commandError(failure)}`);
+      if (isCurrent()) setScanError(commandError(failure));
     } finally {
+      if (isCurrent()) setBrowsing(false);
+    }
+  }, [configured, settings]);
+
+  const cancelDiscovery = useCallback(async () => {
+    try {
+      await invokeLocalCore(settings, 'core_cancel_parquet_scan');
+    } catch (failure) {
+      if (mounted.current) setScanError(commandError(failure));
+    }
+  }, [settings]);
+
+  const discoverFiles = useCallback(async () => {
+    if (!configured || scanInFlight.current || browsing || !inventoryRef.current) return;
+    const previous = inventoryRef.current;
+    const directory = previous.directory;
+    const generation = ++scanGeneration.current;
+    const isCurrent = () => mounted.current && generation === scanGeneration.current;
+    scanInFlight.current = true;
+    setScanning(true);
+    setScanError('');
+    setInventory({ ...previous, recursive: true, complete: false, generatedAt: Date.now(), files: [], warnings: [] });
+    let queued: ResearchDataFile[] = [];
+    let timer: number | undefined;
+    const flush = () => {
+      window.clearTimeout(timer);
+      timer = undefined;
+      const files = queued;
+      queued = [];
+      if (isCurrent() && files.length) setInventory((current) => current && generation === scanGeneration.current ? { ...current, files: [...current.files, ...files] } : current);
+    };
+    try {
+      let finish!: (value: ParquetDiscoverySummary) => void;
+      const completed = new Promise<ParquetDiscoverySummary>((resolve) => { finish = resolve; });
+      const onBatch = createLocalCoreChannel<ParquetDiscoveryEvent>((event) => {
+        if (event.type === 'complete') {
+          finish(event.summary);
+          return;
+        }
+        if (!isCurrent()) return;
+        queued.push(...event.files.map((file) => ({ ...file, ...metadataCache.current.get(fileFingerprint(settings.projectDir, file)) })));
+        if (timer === undefined) timer = window.setTimeout(flush, 200);
+      });
+      await invokeLocalCore<ParquetDiscoverySummary>(settings, 'core_scan_parquet', { directory, onBatch });
+      const summary = await completed;
+      flush();
+      if (isCurrent()) setInventory((current) => current && generation === scanGeneration.current ? { ...current, root: summary.root, complete: !summary.cancelled, warnings: summary.warnings } : current);
+    } catch (failure) {
+      flush();
+      if (isCurrent()) setScanError(`发现未完成，已返回的文件仍可浏览：${commandError(failure)}`);
+    } finally {
+      window.clearTimeout(timer);
       if (isCurrent()) {
         scanInFlight.current = false;
         setScanning(false);
-        setMetadataProgress(null);
       }
     }
-  }, [connected, settings]);
+  }, [browsing, configured, settings]);
+
+  const inspectFile = useCallback(async (file: ResearchDataFile, verifyFrequency = false): Promise<ParquetFileMetadata> => {
+    const key = fileFingerprint(settings.projectDir, file);
+    const requestKey = `${key}:${verifyFrequency}`;
+    const cached = metadataCache.current.get(key);
+    const generation = scanGeneration.current;
+    let result = !verifyFrequency ? cached : undefined;
+    if (!result) {
+      let pendingRequest = metadataRequests.current.get(requestKey);
+      if (!pendingRequest) {
+        setFileReads((count) => count + 1);
+        pendingRequest = invokeLocalCore<{ files: ParquetFileMetadata[] }>(settings, 'core_parquet_metadata', { paths: [file.path], verifyFrequency })
+          .then((value) => value.files[0])
+          .finally(() => { if (mounted.current) setFileReads((count) => count - 1); });
+        metadataRequests.current.set(requestKey, pendingRequest);
+      }
+      try {
+        result = await pendingRequest;
+        if (!result.error) cacheResult(metadataCache.current, key, result, 256);
+      } finally {
+        metadataRequests.current.delete(requestKey);
+      }
+    }
+    const metadata = result;
+    if (mounted.current && generation === scanGeneration.current) setInventory((current) => current && generation === scanGeneration.current ? { ...current, files: current.files.map((item) => fileFingerprint(settings.projectDir, item) === key ? { ...item, ...metadata } : item) } : current);
+    return metadata;
+  }, [settings]);
+
+  const previewFile = useCallback(async (file: ResearchDataFile, columns: string[]): Promise<ParquetPreviewData> => {
+    const key = JSON.stringify([fileFingerprint(settings.projectDir, file), columns]);
+    const cached = previewCache.current.get(key);
+    if (cached) return cached;
+    let pendingRequest = previewRequests.current.get(key);
+    if (!pendingRequest) {
+      setFileReads((count) => count + 1);
+      pendingRequest = invokeLocalCore<ParquetPreviewData>(settings, 'core_preview_parquet', { path: file.path, columns })
+        .finally(() => { if (mounted.current) setFileReads((count) => count - 1); });
+      previewRequests.current.set(key, pendingRequest);
+    }
+    try {
+      const value = await pendingRequest;
+      cacheResult(previewCache.current, key, value, 16);
+      return value;
+    } finally {
+      previewRequests.current.delete(key);
+    }
+  }, [settings]);
 
   useEffect(() => {
-    if (!configured || !(loading || scanning || submitting)) return;
+    metadataCache.current.clear();
+    previewCache.current.clear();
+    metadataRequests.current.clear();
+    previewRequests.current.clear();
+    if (configured) void browseDirectory('');
+    return () => {
+      scanGeneration.current += 1;
+      if (scanInFlight.current) void invokeLocalCore(settings, 'core_cancel_parquet_scan').catch(() => undefined);
+      scanInFlight.current = false;
+    };
+  }, [browseDirectory, configured, settings]);
+
+  useEffect(() => {
+    if (!configured || !(loading || submitting || fileReads > 0)) return;
     let active = true;
     let timer: number | undefined;
     const poll = async () => {
@@ -157,7 +260,7 @@ export function useResearchCore(settings: LocalCoreSettings) {
     };
     void poll();
     return () => { active = false; window.clearTimeout(timer); };
-  }, [configured, loading, scanning, settings, submitting]);
+  }, [configured, fileReads, loading, settings, submitting]);
 
   useEffect(() => { void refresh(); }, [refresh]);
 
@@ -253,7 +356,7 @@ export function useResearchCore(settings: LocalCoreSettings) {
     }
   };
 
-  return { configured, connected, environment, ready, catalog, snapshot, inventory, scanning, metadataProgress, scanError, activities, scanFiles, runs, selectedId, selectedRun, logs, loading, submitting, error, detailError, pending, hasRunning, refresh, submit, findPending, setSelectedId };
+  return { configured, connected, environment, ready, catalog, snapshot, inventory, scanning, browsing, readingFiles: fileReads > 0, scanError, activities, browseDirectory, discoverFiles, cancelDiscovery, inspectFile, previewFile, runs, selectedId, selectedRun, logs, loading, submitting, error, detailError, pending, hasRunning, refresh, submit, findPending, setSelectedId };
 }
 
-// AI_GENERATE_END------
+// AI_GENERATE_END-------

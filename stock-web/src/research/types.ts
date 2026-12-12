@@ -1,4 +1,4 @@
-// AI_GENERATE_START-----
+// AI_GENERATE_START------
 
 export type ResearchPage = 'overview' | 'records' | 'files' | 'assets' | 'plan' | 'delivery' | 'tasks';
 export type DataLevel = 'L1' | 'L2' | 'L3';
@@ -32,19 +32,38 @@ export interface ParquetFileMetadata {
   categoryKey: string;
   categoryLabel: string;
   error: string | null;
+  columns?: { name: string; type: string }[];
 }
 
 export interface ResearchDataFile extends ParquetFileMetadata {
   size: number;
-  modified: string;
+  modified: number;
+  modifiedNs: string;
 }
 
 export interface ParquetInventory {
   root: string;
-  generatedAt: string;
+  directory: string;
+  recursive: boolean;
+  complete: boolean;
+  generatedAt: number;
+  directories: { path: string }[];
   files: ResearchDataFile[];
   warnings: string[];
 }
+
+export interface ParquetDiscoverySummary {
+  root: string;
+  directory: string;
+  generatedAt: number;
+  count: number;
+  warnings: string[];
+  cancelled: boolean;
+}
+
+export type ParquetDiscoveryEvent =
+  | { type: 'batch'; files: ResearchDataFile[]; completed: number }
+  | { type: 'complete'; summary: ParquetDiscoverySummary };
 
 export interface ParquetPreviewData {
   path: string;
@@ -103,7 +122,7 @@ export const DATA_LEVELS: Record<DataLevel, { name: string; description: string;
 
 export const formatPercent = (value: number | null | undefined) => value === null || value === undefined || !Number.isFinite(value) ? '—' : `${(value * 100).toFixed(2)}%`;
 export const formatAmount = (value: number | null | undefined) => value === null || value === undefined || !Number.isFinite(value) ? '—' : value.toLocaleString('zh-CN', { maximumFractionDigits: 2 });
-export const formatTime = (value?: string | null) => value ? new Date(value).toLocaleString('zh-CN', { hour12: false }) : '—';
+export const formatTime = (value?: string | number | null) => value === null || value === undefined || value === '' ? '—' : new Date(value).toLocaleString('zh-CN', { hour12: false });
 
 export const comparisonIssue = (items: ResearchBacktest[]): string => {
   if (!items.length) return '请先选择已有回测结果的实验。';
@@ -115,4 +134,4 @@ export const comparisonIssue = (items: ResearchBacktest[]): string => {
   return '';
 };
 
-// AI_GENERATE_END-----
+// AI_GENERATE_END------

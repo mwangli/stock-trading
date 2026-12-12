@@ -1,18 +1,21 @@
-// AI_GENERATE_START --------
+// AI_GENERATE_START ---------
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
-use std::io::{BufRead, BufReader, Write};
-use std::path::{Path, PathBuf};
+use std::fs::{self, Metadata};
+use std::io::Write;
+use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use tauri::ipc::Channel;
 use tauri::Manager;
 
 const MAX_REQUEST_BYTES: usize = 1024 * 1024;
 const MAX_RESPONSE_BYTES: usize = 8 * 1024 * 1024;
-const MAX_SCAN_RESPONSE_BYTES: usize = 64 * 1024 * 1024;
 const PYTHON_PROBE: &str = r#"
 import sys
 sys.path[:] = [entry for entry in sys.path if entry]
@@ -134,10 +137,17 @@ struct PythonEnvironment {
     report: Value,
 }
 
+struct ParquetScan {
+    root: String,
+    cancelled: Arc<AtomicBool>,
+}
+
 #[derive(Default)]
 struct RuntimeState {
     environment: Mutex<Option<PythonEnvironment>>,
     installation: Mutex<()>,
+    dependencies: Mutex<HashSet<(String, &'static str)>>,
+    parquet_scan: Mutex<Option<ParquetScan>>,
     progress: Mutex<HashMap<String, HashMap<String, Value>>>,
 }
 
@@ -409,6 +419,14 @@ fn resolve_python(app: &tauri::AppHandle, project_dir: &str, refresh: bool) -> R
         return Err("请输入数据存储目录的绝对路径".into());
     }
     let state = app.state::<RuntimeState>();
+    let _installation = if refresh {
+        Some(state.installation.lock().map_err(|_| "无法重置依赖检查状态".to_string())?)
+    } else {
+        None
+    };
+    if refresh {
+        state.dependencies.lock().map_err(|_| "无法重置依赖检查状态".to_string())?.clear();
+    }
     let mut cache = state.environment.lock().map_err(|_| "Python 环境状态读取失败".to_string())?;
     if !refresh {
         if let Some(environment) = cache.as_ref().filter(|value| value.project_dir == project_dir) {
@@ -441,6 +459,10 @@ fn ensure_dependencies(app: &tauri::AppHandle, environment: &PythonEnvironment, 
     let interpreter = environment.interpreter.as_ref().ok_or_else(|| "没有可用的兼容 Python 环境".to_string())?;
     let state = app.state::<RuntimeState>();
     let _installation = state.installation.lock().map_err(|_| "无法准备本机 Python 依赖".to_string())?;
+    let dependency_key = (path_key(interpreter), capability);
+    if state.dependencies.lock().map_err(|_| "无法读取依赖检查状态".to_string())?.contains(&dependency_key) {
+        return Ok(environment.clone());
+    }
     update_progress(app, project_dir, "dependencies", json!({"status": "RUNNING", "label": "正在检查本次操作所需依赖"}));
     let result = (|| {
         let core = core_directory(app)?;
@@ -491,6 +513,9 @@ fn ensure_dependencies(app: &tauri::AppHandle, environment: &PythonEnvironment, 
         }
         Ok(updated)
     })();
+    if result.is_ok() {
+        state.dependencies.lock().map_err(|_| "无法保存依赖检查状态".to_string())?.insert(dependency_key);
+    }
     update_progress(app, project_dir, "dependencies", if result.is_ok() {
         json!({"status": "SUCCEEDED", "label": "本次操作所需依赖已就绪"})
     } else {
@@ -545,7 +570,7 @@ fn invoke_core(
         .env("PYTHONPATH", core.join("src"))
         .env("PYTHONIOENCODING", "utf-8")
         .stdin(if payload.is_some() { Stdio::piped() } else { Stdio::null() })
-        .stderr(if verb == "research-files" { Stdio::piped() } else { Stdio::null() });
+        .stderr(Stdio::null());
     if let Some(id) = run_id {
         command.args([if verb == "by-request" { "--request-id" } else { "--run-id" }, &id]);
     }
@@ -562,33 +587,9 @@ fn invoke_core(
             return Err("无法向 Python 传送任务请求".into());
         }
     }
-    let progress_reader = if verb == "research-files" {
-        let app = app.clone();
-        let project_dir = project_dir.clone();
-        child.stderr.take().map(|stream| std::thread::spawn(move || {
-            for line in BufReader::new(stream).lines().map_while(Result::ok) {
-                let Some(content) = line.strip_prefix("CORE_PROGRESS ") else { continue };
-                let Ok(value) = serde_json::from_str::<Value>(content) else { continue };
-                let Some(label) = value["label"].as_str() else { continue };
-                let mut progress = json!({"status": "RUNNING", "label": label});
-                for name in ["completed", "total"] {
-                    if let Some(number) = value[name].as_u64() {
-                        progress[name] = json!(number);
-                    }
-                }
-                update_progress(&app, &project_dir, "scan", progress);
-            }
-        }))
-    } else {
-        None
-    };
     let output = child.wait_with_output();
-    if let Some(reader) = progress_reader {
-        let _ = reader.join();
-    }
     let output = output.map_err(|_| "无法读取 Python 执行结果，请查看本地任务日志".to_string())?;
-    let limit = if verb == "research-files" { MAX_SCAN_RESPONSE_BYTES } else { MAX_RESPONSE_BYTES };
-    if output.stdout.len() > limit {
+    if output.stdout.len() > MAX_RESPONSE_BYTES {
         return Err("Python 返回结果过大，请缩小查询范围".into());
     }
     if !output.status.success() {
@@ -612,10 +613,6 @@ async fn invoke_blocking(
     run_id: Option<String>,
 ) -> Result<Value, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        let scanning = verb == "research-files";
-        if scanning {
-            update_progress(&app, &project_dir, "scan", json!({"status": "RUNNING", "label": "正在准备 Parquet 文件扫描"}));
-        }
         let result = (|| {
             let mut environment = resolve_python(&app, &project_dir, false)?;
             if environment.interpreter.is_none() {
@@ -632,18 +629,8 @@ async fn invoke_blocking(
                     .map_err(|error| format!("{error}；文件操作尚未开始"))?;
             }
             let interpreter = environment.interpreter.ok_or_else(|| "没有可用的兼容 Python 环境".to_string())?;
-            if scanning {
-                update_progress(&app, &project_dir, "scan", json!({"status": "RUNNING", "label": "正在发现 Parquet 文件（不读取数据内容）"}));
-            }
             invoke_core(&app, interpreter, core_directory(&app)?, project_dir.clone(), verb, request, run_id)
         })();
-        if scanning {
-            update_progress(&app, &project_dir, "scan", if result.is_ok() {
-                json!({"status": "SUCCEEDED", "label": "Parquet 文件清单发现完成"})
-            } else {
-                json!({"status": "FAILED", "label": "Parquet 文件扫描未完成"})
-            });
-        }
         result
     })
     .await
@@ -659,22 +646,346 @@ fn core_progress(app: tauri::AppHandle, project_dir: String) -> Result<Vec<Value
     }).unwrap_or_default())
 }
 
-#[tauri::command(rename_all = "camelCase")]
-async fn core_scan_parquet(app: tauri::AppHandle, project_dir: String) -> Result<Value, String> {
-    invoke_blocking(app, project_dir, "research-files", None, None).await
+const SCAN_BATCH_FILES: usize = 256;
+const SCAN_BATCH_BYTES: usize = 512 * 1024;
+const SCAN_BATCH_INTERVAL: Duration = Duration::from_millis(200);
+
+#[derive(Default)]
+struct BrowseWarnings {
+    messages: Vec<String>,
+    omitted: usize,
+}
+
+impl BrowseWarnings {
+    fn push(&mut self, message: String) {
+        if self.messages.len() < 20 {
+            self.messages.push(message);
+        } else {
+            self.omitted += 1;
+        }
+    }
+
+    fn finish(mut self) -> Vec<String> {
+        if self.omitted > 0 {
+            self.messages.push(format!("另有 {} 项读取失败或已跳过", self.omitted));
+        }
+        self.messages
+    }
+}
+
+fn is_reparse(metadata: &Metadata) -> bool {
+    if metadata.file_type().is_symlink() {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        metadata.file_attributes() & 0x400 != 0
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
+fn excluded_directory(name: &str) -> bool {
+    if matches!(name, ".tmp" | ".sync-cache") {
+        return true;
+    }
+    let Some(name) = name.strip_prefix('.') else { return false };
+    [".sync-", ".previous-"].iter().any(|separator| {
+        name.rsplit_once(*separator).is_some_and(|(prefix, suffix)| {
+            !prefix.is_empty() && suffix.len() == 32
+                && suffix.bytes().all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+        })
+    })
+}
+
+fn relative_path(root: &Path, path: &Path) -> Result<String, String> {
+    path.strip_prefix(root).ok().and_then(Path::to_str)
+        .map(|value| value.replace('\\', "/"))
+        .ok_or_else(|| "无法表示根目录内的相对路径".to_string())
+}
+
+fn browse_directory(project_dir: &str, directory: &str) -> Result<(PathBuf, PathBuf, String), String> {
+    let home = Path::new(project_dir);
+    if !home.is_absolute() {
+        return Err("请输入数据存储目录的绝对路径".into());
+    }
+    let metadata = fs::symlink_metadata(home).map_err(|_| "无法读取数据存储目录".to_string())?;
+    if !metadata.is_dir() || is_reparse(&metadata) {
+        return Err("数据存储目录必须是普通目录，不能是链接或重解析点".into());
+    }
+    let root = fs::canonicalize(home).map_err(|_| "无法定位数据存储目录".to_string())?;
+    let mut selected = root.clone();
+    for component in Path::new(directory).components() {
+        match component {
+            Component::CurDir => {},
+            Component::Normal(name) => {
+                if name.to_str().is_some_and(excluded_directory) {
+                    return Err("不能浏览内部临时目录".into());
+                }
+                selected.push(name);
+                let metadata = fs::symlink_metadata(&selected)
+                    .map_err(|_| "无法读取所选目录".to_string())?;
+                if !metadata.is_dir() || is_reparse(&metadata) {
+                    return Err("所选路径必须是根目录内的普通目录".into());
+                }
+            },
+            _ => return Err("所选目录必须使用根目录内的相对路径".into()),
+        }
+    }
+    let selected = fs::canonicalize(selected).map_err(|_| "无法定位所选目录".to_string())?;
+    let relative = relative_path(&root, &selected)?;
+    Ok((root, selected, relative))
+}
+
+fn unix_milliseconds(time: SystemTime) -> i64 {
+    match time.duration_since(UNIX_EPOCH) {
+        Ok(duration) => duration.as_millis() as i64,
+        Err(error) => -(error.duration().as_millis() as i64),
+    }
+}
+
+fn modified_nanoseconds(time: SystemTime) -> String {
+    match time.duration_since(UNIX_EPOCH) {
+        Ok(duration) => duration.as_nanos().to_string(),
+        Err(error) => format!("-{}", error.duration().as_nanos()),
+    }
+}
+
+enum BrowseEntry {
+    Directory(PathBuf, String),
+    File(Value),
+}
+
+fn browse_entry(root: &Path, entry: fs::DirEntry) -> Result<Option<BrowseEntry>, String> {
+    let kind = entry.file_type().map_err(|_| "无法读取目录项类型".to_string())?;
+    if kind.is_symlink() || (!kind.is_dir() && !kind.is_file()) {
+        return Ok(None);
+    }
+    if kind.is_dir() && entry.file_name().to_str().is_some_and(excluded_directory) {
+        return Ok(None);
+    }
+    let path = entry.path();
+    if kind.is_file() && !path.extension().and_then(|value| value.to_str())
+        .is_some_and(|value| value.eq_ignore_ascii_case("parquet")) {
+        return Ok(None);
+    }
+    let relative = relative_path(root, &path)?;
+    let metadata = entry.metadata().map_err(|_| format!("无法读取文件信息：{relative}"))?;
+    if is_reparse(&metadata) {
+        return Ok(None);
+    }
+    if metadata.is_dir() {
+        return Ok(Some(BrowseEntry::Directory(path, relative)));
+    }
+    if !metadata.is_file() {
+        return Ok(None);
+    }
+    let modified = metadata.modified().map_err(|_| format!("无法读取修改时间：{relative}"))?;
+    Ok(Some(BrowseEntry::File(json!({
+        "path": relative,
+        "size": metadata.len(),
+        "modified": unix_milliseconds(modified),
+        "modifiedNs": modified_nanoseconds(modified),
+        "rowCount": null,
+        "categoryKey": "unread",
+        "categoryLabel": "内部信息未读取",
+        "error": null
+    }))))
 }
 
 #[tauri::command(rename_all = "camelCase")]
-async fn core_parquet_metadata(app: tauri::AppHandle, project_dir: String, paths: Vec<String>) -> Result<Value, String> {
+async fn core_list_directory(project_dir: String, directory: String) -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let (root, selected, directory) = browse_directory(&project_dir, &directory)?;
+        let entries = fs::read_dir(selected).map_err(|_| "无法列出所选目录".to_string())?;
+        let mut directories = Vec::new();
+        let mut files = Vec::new();
+        let mut warnings = BrowseWarnings::default();
+        for entry in entries {
+            match entry.map_err(|_| "无法读取目录项".to_string()).and_then(|entry| browse_entry(&root, entry)) {
+                Ok(Some(BrowseEntry::Directory(_, path))) => directories.push(path),
+                Ok(Some(BrowseEntry::File(file))) => files.push(file),
+                Ok(None) => {},
+                Err(message) => warnings.push(message),
+            }
+        }
+        directories.sort();
+        files.sort_by(|left, right| left["path"].as_str().cmp(&right["path"].as_str()));
+        Ok(json!({
+            "root": project_dir, "directory": directory, "recursive": false, "complete": true,
+            "generatedAt": unix_milliseconds(SystemTime::now()),
+            "directories": directories.into_iter().map(|path| json!({"path": path})).collect::<Vec<_>>(),
+            "files": files, "warnings": warnings.finish()
+        }))
+    }).await.map_err(|_| "目录读取线程异常".to_string())?
+}
+
+fn send_scan_batch(channel: &Channel<Value>, batch: &mut Vec<Value>, count: usize) -> Result<(), String> {
+    if batch.is_empty() {
+        return Ok(());
+    }
+    channel.send(json!({"type": "batch", "files": std::mem::take(batch), "completed": count}))
+        .map_err(|_| "文件发现结果通道已关闭，扫描已停止".to_string())
+}
+
+fn discover_parquet(
+    project_dir: &str,
+    root: PathBuf,
+    selected: PathBuf,
+    directory: String,
+    cancelled: &AtomicBool,
+    channel: &Channel<Value>,
+) -> Result<Value, String> {
+    let mut pending = vec![selected];
+    let mut warnings = BrowseWarnings::default();
+    let mut batch = Vec::with_capacity(SCAN_BATCH_FILES);
+    let mut batch_bytes = 128;
+    let mut count = 0;
+    let mut last_flush = Instant::now();
+    while let Some(folder) = pending.pop() {
+        if cancelled.load(Ordering::Relaxed) {
+            break;
+        }
+        let entries = fs::symlink_metadata(&folder)
+            .and_then(|metadata| {
+                if !metadata.is_dir() || is_reparse(&metadata) {
+                    return Err(std::io::Error::other("目录不再是普通目录"));
+                }
+                fs::read_dir(&folder)
+            });
+        let entries = match entries {
+            Ok(entries) => entries,
+            Err(_) => {
+                warnings.push(format!("无法列出目录：{}", relative_path(&root, &folder)?));
+                continue;
+            }
+        };
+        for entry in entries {
+            if cancelled.load(Ordering::Relaxed) {
+                break;
+            }
+            if last_flush.elapsed() >= SCAN_BATCH_INTERVAL && !batch.is_empty() {
+                send_scan_batch(channel, &mut batch, count)?;
+                batch_bytes = 128;
+                last_flush = Instant::now();
+            }
+            match entry.map_err(|_| "无法读取目录项".to_string()).and_then(|entry| browse_entry(&root, entry)) {
+                Ok(Some(BrowseEntry::Directory(path, _))) => pending.push(path),
+                Ok(Some(BrowseEntry::File(file))) => {
+                    let bytes = serde_json::to_vec(&file).map_err(|_| "文件信息无法编码".to_string())?.len() + 1;
+                    if !batch.is_empty() && batch_bytes + bytes > SCAN_BATCH_BYTES {
+                        send_scan_batch(channel, &mut batch, count)?;
+                        batch_bytes = 128;
+                        last_flush = Instant::now();
+                    }
+                    if batch_bytes + bytes > SCAN_BATCH_BYTES {
+                        warnings.push("文件路径过长，已跳过该文件".into());
+                        continue;
+                    }
+                    batch_bytes += bytes;
+                    batch.push(file);
+                    count += 1;
+                    if batch.len() >= SCAN_BATCH_FILES {
+                        send_scan_batch(channel, &mut batch, count)?;
+                        batch_bytes = 128;
+                        last_flush = Instant::now();
+                    }
+                },
+                Ok(None) => {},
+                Err(message) => warnings.push(message),
+            }
+        }
+    }
+    send_scan_batch(channel, &mut batch, count)?;
+    let summary = json!({
+        "root": project_dir, "directory": directory,
+        "generatedAt": unix_milliseconds(SystemTime::now()), "count": count,
+        "warnings": warnings.finish(), "cancelled": cancelled.load(Ordering::Relaxed)
+    });
+    channel.send(json!({"type": "complete", "summary": summary.clone()}))
+        .map_err(|_| "文件发现结果通道已关闭，扫描已停止".to_string())?;
+    Ok(summary)
+}
+
+#[tauri::command(rename_all = "camelCase")]
+async fn core_scan_parquet(
+    app: tauri::AppHandle,
+    project_dir: String,
+    directory: String,
+    on_batch: Channel<Value>,
+) -> Result<Value, String> {
+    if !Path::new(&project_dir).is_absolute() {
+        return Err("请输入数据存储目录的绝对路径".into());
+    }
+    let cancelled = Arc::new(AtomicBool::new(false));
+    {
+        let state = app.state::<RuntimeState>();
+        let mut active = state.parquet_scan.lock().map_err(|_| "无法更新文件发现状态".to_string())?;
+        if let Some(previous) = active.as_ref() {
+            previous.cancelled.store(true, Ordering::Relaxed);
+        }
+        *active = Some(ParquetScan { root: path_key(Path::new(&project_dir)), cancelled: cancelled.clone() });
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        let result = (|| {
+            let (root, selected, directory) = browse_directory(&project_dir, &directory)?;
+            discover_parquet(&project_dir, root, selected, directory, &cancelled, &on_batch)
+        })();
+        let state = app.state::<RuntimeState>();
+        let mut active = state.parquet_scan.lock().map_err(|_| "无法更新文件发现状态".to_string())?;
+        if active.as_ref().is_some_and(|scan| Arc::ptr_eq(&scan.cancelled, &cancelled)) {
+            *active = None;
+        }
+        result
+    }).await.map_err(|_| "文件发现线程异常".to_string())?
+}
+
+#[tauri::command(rename_all = "camelCase")]
+fn core_cancel_parquet_scan(app: tauri::AppHandle, project_dir: String) -> Result<(), String> {
+    if !Path::new(&project_dir).is_absolute() {
+        return Err("请输入数据存储目录的绝对路径".into());
+    }
+    let state = app.state::<RuntimeState>();
+    let active = state.parquet_scan.lock().map_err(|_| "无法读取文件发现状态".to_string())?;
+    if let Some(scan) = active.as_ref().filter(|scan| scan.root == path_key(Path::new(&project_dir))) {
+        scan.cancelled.store(true, Ordering::Relaxed);
+    }
+    Ok(())
+}
+
+#[tauri::command(rename_all = "camelCase")]
+async fn core_parquet_metadata(
+    app: tauri::AppHandle,
+    project_dir: String,
+    paths: Vec<String>,
+    verify_frequency: Option<bool>,
+) -> Result<Value, String> {
     if paths.is_empty() || paths.len() > 256 {
         return Err("每次只能读取 1 至 256 个 Parquet 文件的元数据".into());
     }
-    invoke_blocking(app, project_dir, "research-file-metadata", Some(json!({"paths": paths})), None).await
+    invoke_blocking(app, project_dir, "research-file-metadata", Some(json!({
+        "paths": paths, "verifyFrequency": verify_frequency.unwrap_or(false)
+    })), None).await
 }
 
 #[tauri::command(rename_all = "camelCase")]
-async fn core_preview_parquet(app: tauri::AppHandle, project_dir: String, path: String) -> Result<Value, String> {
-    invoke_blocking(app, project_dir, "research-preview", Some(json!({"path": path})), None).await
+async fn core_preview_parquet(
+    app: tauri::AppHandle,
+    project_dir: String,
+    path: String,
+    columns: Option<Vec<String>>,
+) -> Result<Value, String> {
+    if columns.as_ref().is_some_and(|values| values.len() > 4) {
+        return Err("每次最多预览 4 列".into());
+    }
+    let mut payload = json!({"path": path});
+    if let Some(columns) = columns {
+        payload["columns"] = json!(columns);
+    }
+    invoke_blocking(app, project_dir, "research-preview", Some(payload), None).await
 }
 
 #[tauri::command(rename_all = "camelCase")]
@@ -726,7 +1037,9 @@ fn main() {
         .manage(RuntimeState::default())
         .invoke_handler(tauri::generate_handler![
             core_progress,
+            core_list_directory,
             core_scan_parquet,
+            core_cancel_parquet_scan,
             core_parquet_metadata,
             core_preview_parquet,
             core_environment,
@@ -742,4 +1055,4 @@ fn main() {
         .expect("无法启动研究桌面窗口");
 }
 
-// AI_GENERATE_END --------
+// AI_GENERATE_END ---------

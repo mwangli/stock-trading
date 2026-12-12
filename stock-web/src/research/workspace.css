@@ -1,4 +1,4 @@
-/* AI_GENERATE_START----- */
+/* AI_GENERATE_START------ */
 
 html, body, #root { height: 100%; margin: 0; }
 body:has(.rw-app) { overflow: hidden; }
@@ -151,6 +151,7 @@ body:has(.rw-app) { overflow: hidden; }
 .rw-scan-scope > .ant-typography { min-width: 0; flex: 1; color: var(--rw-muted); font-size: 12px; }
 .rw-scan-scope > .ant-btn { flex-shrink: 0; font-size: 12px; }
 .rw-preview-path { min-width: 0; flex: 1; text-align: right; }
+.rw-file-summary { min-width: 0; flex: 1; font-size: 12px; color: var(--rw-muted); }
 .rw-preview-summary { display: flex; align-items: center; justify-content: space-between; flex: 0 0 auto; gap: 12px; }
 .rw-preview-summary > .rw-caption { min-width: 0; }
 .rw-preview-summary .ant-space { flex-shrink: 0; }
@@ -166,7 +167,7 @@ body:has(.rw-app) { overflow: hidden; }
 .rw-inspector-meta > div { min-width: 0; }
 .rw-inspector-meta dt { color: var(--rw-muted); font-size: 12px; }
 .rw-inspector-meta dd { margin: 2px 0 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; }
-.rw-data-inspector > .ant-btn { flex: 0 0 auto; }
+.rw-data-inspector > .ant-btn, .rw-data-inspector > .ant-space { flex: 0 0 auto; }
 .rw-data-inspector > .rw-empty > .anticon { color: var(--rw-muted); font-size: 32px; }
 .rw-schema-panel { display: flex; flex-direction: column; flex: 1; min-height: 0; gap: 8px; }
 .rw-schema-panel .rw-pager { font-size: 12px; }
@@ -239,4 +240,4 @@ body:has(.rw-app) { overflow: hidden; }
   .rw-app *, .rw-dialog * { animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; }
 }
 
-/* AI_GENERATE_END----- */
+/* AI_GENERATE_END------ */

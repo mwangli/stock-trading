@@ -1,4 +1,4 @@
-// AI_GENERATE_START-----
+// AI_GENERATE_START------
 
 import request from '../utils/request';
 
@@ -116,9 +116,22 @@ export interface CoreActivity {
   total?: number | null;
 }
 
+interface NativeChannel<T> {
+  onmessage: (value: T) => void;
+}
+
 interface NativeWindow extends Window {
   __TAURI_INTERNALS__?: { invoke: <T>(command: string, args: Record<string, unknown>) => Promise<T> };
+  __TAURI__?: { core: { Channel: new <T>() => NativeChannel<T> } };
 }
+
+export const createLocalCoreChannel = <T,>(handler: (value: T) => void): NativeChannel<T> => {
+  const Channel = (window as NativeWindow).__TAURI__?.core.Channel;
+  if (!Channel) throw new Error('请在 Windows 桌面应用中使用文件发现');
+  const channel = new Channel<T>();
+  channel.onmessage = handler;
+  return channel;
+};
 
 export const invokeLocalCore = <T,>(settings: LocalCoreSettings, command: string, parameters: Record<string, unknown> = {}): Promise<T> => {
   const bridge = (window as NativeWindow).__TAURI_INTERNALS__;
@@ -145,4 +158,4 @@ export const commandError = (error: unknown): string => {
 
 export const isRunning = (status: RunStatus) => status === 'PENDING' || status === 'RUNNING';
 
-// AI_GENERATE_END-----
+// AI_GENERATE_END------
