@@ -12,7 +12,7 @@ import { extractDocumentationHeadings, resolveDocumentationLink, type Documentat
 
 type MarkdownHeadingProps = ComponentPropsWithoutRef<'h1'> & ExtraProps;
 const GITHUB_REPOSITORY_BASE = 'https://github.com/mwangli/stock-trading/blob/';
-const DEFAULT_SOURCE_BRANCH = 'stock-web';
+const DEFAULT_SOURCE_BRANCH = 'master';
 const supportedLanguages = new Set<Language>(['bash', 'css', 'java', 'javascript', 'json', 'jsx', 'markup', 'sql', 'tsx', 'typescript', 'yaml']);
 
 const sourceReference = (reference: string) => {

@@ -14,6 +14,7 @@ COPY stock-web/vite.config.ts stock-web/postcss.config.js stock-web/tailwind.con
 COPY stock-web/public/ ./public/
 COPY stock-web/src/ ./src/
 COPY README.md /workspace/README.md
+COPY documents/ /workspace/documents/
 RUN npm run build
 
 FROM nginx:1.27-alpine

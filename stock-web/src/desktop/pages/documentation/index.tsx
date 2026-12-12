@@ -63,7 +63,7 @@ const buildNavigationTree = (): TreeDataNode[] => {
   const root: MutableNavigationNode = { path: 'documents', name: 'documents', documents: [], children: new Map() };
   for (const document of documentationDocuments) {
     if (document === home) continue;
-    const segments = document.sourcePath.slice('documents/'.length).split('/');
+    const segments = document.sourcePath.replace(/^documents\//, '').split('/');
     segments.pop();
     let node = root;
     for (const segment of segments) {
@@ -89,6 +89,7 @@ const buildNavigationTree = (): TreeDataNode[] => {
   });
   return [
     ...(home ? [{ key: home.route, title: home.metadata.title, isLeaf: true }] : []),
+    ...root.documents.map((document) => ({ key: document.route, title: document.metadata.title, isLeaf: true })),
     ...[...root.children.values()].map(convert),
   ];
 };

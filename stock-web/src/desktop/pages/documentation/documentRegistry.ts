@@ -30,8 +30,11 @@ export interface DocumentationHeading {
 }
 
 const GITHUB_SOURCE_BASE = 'https://github.com/mwangli/stock-trading/blob/master/';
-const rawDocuments: Record<string, string> = { 'README.md': readme };
-const directoryOrder = ['README.md'];
+const rawDocuments: Record<string, string> = {
+  ...import.meta.glob<string>('../../../../../documents/**/*.md', { eager: true, query: '?raw', import: 'default' }),
+  'README.md': readme,
+};
+const directoryOrder = ['documents/index.md', 'README.md', 'documents/01-system/', 'documents/02-business/', 'documents/03-code/', 'documents/04-operations/', 'documents/05-decisions/', 'documents/06-history/'];
 
 const normalizeRoute = (route: string) => route.replace(/\/+$/, '') || '/docs';
 const stripQuotes = (value: string) => value.trim().replace(/^['"]|['"]$/g, '');
@@ -87,10 +90,10 @@ const parseFrontMatter = (content: string): { metadata: DocumentationFrontMatter
   };
 };
 
-const sourcePathFromGlobKey = (key: string) => key;
+const sourcePathFromGlobKey = (key: string) => key.replace(/^\.\.\/\.\.\/\.\.\/\.\.\/\.\.\//, '');
 
 const routeFromSource = (sourcePath: string, slug?: string) => {
-  if (sourcePath === 'README.md') return '/docs';
+  if (sourcePath === 'README.md') return '/docs/readme';
   if (slug) return normalizeRoute(`/docs/${slug.replace(/^\/+|\/+$/g, '')}`);
   const relative = sourcePath.slice('documents/'.length).replace(/\.md$/i, '');
   return normalizeRoute(`/docs/${relative === 'index' ? '' : relative.replace(/\/index$/i, '')}`);
