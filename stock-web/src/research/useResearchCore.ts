@@ -1,9 +1,9 @@
-// AI_GENERATE_START--------
+// AI_GENERATE_START---------
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { commandError, isRunning, type CommandCatalog, type CommandRequest, type CommandRun, type ParameterValue } from '../commands/contracts';
 import { localCommandTransport, localResearchBridge, type CoreActivity, type CoreEnvironment, type LocalCoreSettings } from './localBridge';
-import type { ParquetDiscoverySummary, ParquetFileMetadata, ParquetIndexStatus, ParquetInventory, ParquetPreviewData, ResearchDataFile, ResearchSnapshot } from './types';
+import type { ParquetFileMetadata, ParquetIndexStatus, ParquetInventory, ParquetPreviewData, ResearchDataFile, ResearchSnapshot } from './types';
 
 const readPending = (key: string): CommandRequest | null => {
   try {
@@ -40,7 +40,6 @@ export function useResearchCore(settings: LocalCoreSettings) {
   const [inventory, setInventory] = useState<ParquetInventory | null>(null);
   const [indexStatus, setIndexStatus] = useState<ParquetIndexStatus | null>(null);
   const [indexing, setIndexing] = useState(false);
-  const [scanning, setScanning] = useState(false);
   const [browsing, setBrowsing] = useState(false);
   const [fileReads, setFileReads] = useState(0);
   const [scanError, setScanError] = useState('');
@@ -56,7 +55,6 @@ export function useResearchCore(settings: LocalCoreSettings) {
   const [detailError, setDetailError] = useState('');
   const mounted = useRef(true);
   const previouslyRunning = useRef(false);
-  const scanInFlight = useRef(false);
   const scanGeneration = useRef(0);
   const inventoryRef = useRef(inventory);
   inventoryRef.current = inventory;
@@ -175,15 +173,10 @@ export function useResearchCore(settings: LocalCoreSettings) {
     if (!configured) return;
     const generation = ++scanGeneration.current;
     const isCurrent = () => mounted.current && generation === scanGeneration.current;
-    const cancel = scanInFlight.current;
-    scanInFlight.current = false;
-    setScanning(false);
     setBrowsing(true);
     setScanError('');
     setInventory(null);
     try {
-      if (cancel) await localResearchBridge.cancelParquetScan(settings);
-      if (!isCurrent()) return;
       const value = await localResearchBridge.listDirectory(settings, directory);
       if (isCurrent()) {
         setInventory({ ...value, files: value.files.map((file) => ({ ...file, ...metadataCache.current.get(fileFingerprint(settings.projectDir, file)) })), indexStatus: indexStatusRef.current ?? undefined });
@@ -195,60 +188,6 @@ export function useResearchCore(settings: LocalCoreSettings) {
       if (isCurrent()) setBrowsing(false);
     }
   }, [configured, loadIndexedDirectory, settings]);
-
-  const cancelDiscovery = useCallback(async () => {
-    try {
-      await localResearchBridge.cancelParquetScan(settings);
-    } catch (failure) {
-      if (mounted.current) setScanError(commandError(failure));
-    }
-  }, [settings]);
-
-  const discoverFiles = useCallback(async () => {
-    if (!configured || scanInFlight.current || browsing || !inventoryRef.current) return;
-    const previous = inventoryRef.current;
-    const directory = previous.directory;
-    const generation = ++scanGeneration.current;
-    const isCurrent = () => mounted.current && generation === scanGeneration.current;
-    scanInFlight.current = true;
-    setScanning(true);
-    setScanError('');
-    setInventory({ ...previous, recursive: true, complete: false, generatedAt: Date.now(), files: [], warnings: [] });
-    let queued: ResearchDataFile[] = [];
-    let timer: number | undefined;
-    const flush = () => {
-      window.clearTimeout(timer);
-      timer = undefined;
-      const files = queued;
-      queued = [];
-      if (isCurrent() && files.length) setInventory((current) => current && generation === scanGeneration.current ? { ...current, files: [...current.files, ...files] } : current);
-    };
-    try {
-      let finish!: (value: ParquetDiscoverySummary) => void;
-      const completed = new Promise<ParquetDiscoverySummary>((resolve) => { finish = resolve; });
-      await localResearchBridge.scanParquet(settings, directory, (event) => {
-        if (event.type === 'complete') {
-          finish(event.summary);
-          return;
-        }
-        if (!isCurrent()) return;
-        queued.push(...event.files.map((file) => ({ ...file, ...metadataCache.current.get(fileFingerprint(settings.projectDir, file)) })));
-        if (timer === undefined) timer = window.setTimeout(flush, 200);
-      });
-      const summary = await completed;
-      flush();
-      if (isCurrent()) setInventory((current) => current && generation === scanGeneration.current ? { ...current, root: summary.root, complete: !summary.cancelled, warnings: summary.warnings } : current);
-    } catch (failure) {
-      flush();
-      if (isCurrent()) setScanError(`发现未完成，已返回的文件仍可浏览：${commandError(failure)}`);
-    } finally {
-      window.clearTimeout(timer);
-      if (isCurrent()) {
-        scanInFlight.current = false;
-        setScanning(false);
-      }
-    }
-  }, [browsing, configured, settings]);
 
   const inspectFile = useCallback(async (file: ResearchDataFile, verifyFrequency = false): Promise<ParquetFileMetadata> => {
     const key = fileFingerprint(settings.projectDir, file);
@@ -307,8 +246,6 @@ export function useResearchCore(settings: LocalCoreSettings) {
     if (configured) void browseDirectory('');
     return () => {
       scanGeneration.current += 1;
-      if (scanInFlight.current) void localResearchBridge.cancelParquetScan(settings).catch(() => undefined);
-      scanInFlight.current = false;
     };
   }, [browseDirectory, configured, settings]);
 
@@ -445,7 +382,7 @@ export function useResearchCore(settings: LocalCoreSettings) {
     }
   };
 
-  return { configured, connected, environment, ready, catalog, snapshot, inventory, indexStatus, indexing, scanning, browsing, readingFiles: fileReads > 0, scanError, activities, browseDirectory, discoverFiles, cancelDiscovery, buildParquetIndex, inspectFile, previewFile, runs, selectedId, selectedRun, logs, loading, submitting, error, detailError, pending, hasRunning, refresh, submit, findPending, setSelectedId };
+  return { configured, connected, environment, ready, catalog, snapshot, inventory, indexStatus, indexing, browsing, readingFiles: fileReads > 0, scanError, activities, browseDirectory, buildParquetIndex, inspectFile, previewFile, runs, selectedId, selectedRun, logs, loading, submitting, error, detailError, pending, hasRunning, refresh, submit, findPending, setSelectedId };
 }
 
-// AI_GENERATE_END--------
+// AI_GENERATE_END---------

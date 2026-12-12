@@ -1,4 +1,4 @@
-// AI_GENERATE_START ----------
+// AI_GENERATE_START -----------
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
@@ -8,10 +8,8 @@ use std::fs::{self, Metadata};
 use std::io::Write;
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-use tauri::ipc::Channel;
+use std::sync::Mutex;
+use std::time::{SystemTime, UNIX_EPOCH};
 use tauri::Manager;
 
 const MAX_REQUEST_BYTES: usize = 1024 * 1024;
@@ -137,17 +135,11 @@ struct PythonEnvironment {
     report: Value,
 }
 
-struct ParquetScan {
-    root: String,
-    cancelled: Arc<AtomicBool>,
-}
-
 #[derive(Default)]
 struct RuntimeState {
     environment: Mutex<Option<PythonEnvironment>>,
     installation: Mutex<()>,
     dependencies: Mutex<HashSet<(String, &'static str)>>,
-    parquet_scan: Mutex<Option<ParquetScan>>,
     progress: Mutex<HashMap<String, HashMap<String, Value>>>,
 }
 
@@ -642,13 +634,9 @@ fn core_progress(app: tauri::AppHandle, project_dir: String) -> Result<Vec<Value
     let state = app.state::<RuntimeState>();
     let projects = state.progress.lock().map_err(|_| "无法读取本地操作进度".to_string())?;
     Ok(projects.get(&project_dir).map(|values| {
-        ["environment", "dependencies", "scan"].iter().filter_map(|kind| values.get(*kind).cloned()).collect()
+        ["environment", "dependencies"].iter().filter_map(|kind| values.get(*kind).cloned()).collect()
     }).unwrap_or_default())
 }
-
-const SCAN_BATCH_FILES: usize = 256;
-const SCAN_BATCH_BYTES: usize = 512 * 1024;
-const SCAN_BATCH_INTERVAL: Duration = Duration::from_millis(200);
 
 #[derive(Default)]
 struct BrowseWarnings {
@@ -823,139 +811,6 @@ async fn core_list_directory(project_dir: String, directory: String) -> Result<V
     }).await.map_err(|_| "目录读取线程异常".to_string())?
 }
 
-fn send_scan_batch(channel: &Channel<Value>, batch: &mut Vec<Value>, count: usize) -> Result<(), String> {
-    if batch.is_empty() {
-        return Ok(());
-    }
-    channel.send(json!({"type": "batch", "files": std::mem::take(batch), "completed": count}))
-        .map_err(|_| "文件发现结果通道已关闭，扫描已停止".to_string())
-}
-
-fn discover_parquet(
-    project_dir: &str,
-    root: PathBuf,
-    selected: PathBuf,
-    directory: String,
-    cancelled: &AtomicBool,
-    channel: &Channel<Value>,
-) -> Result<Value, String> {
-    let mut pending = vec![selected];
-    let mut warnings = BrowseWarnings::default();
-    let mut batch = Vec::with_capacity(SCAN_BATCH_FILES);
-    let mut batch_bytes = 128;
-    let mut count = 0;
-    let mut last_flush = Instant::now();
-    while let Some(folder) = pending.pop() {
-        if cancelled.load(Ordering::Relaxed) {
-            break;
-        }
-        let entries = fs::symlink_metadata(&folder)
-            .and_then(|metadata| {
-                if !metadata.is_dir() || is_reparse(&metadata) {
-                    return Err(std::io::Error::other("目录不再是普通目录"));
-                }
-                fs::read_dir(&folder)
-            });
-        let entries = match entries {
-            Ok(entries) => entries,
-            Err(_) => {
-                warnings.push(format!("无法列出目录：{}", relative_path(&root, &folder)?));
-                continue;
-            }
-        };
-        for entry in entries {
-            if cancelled.load(Ordering::Relaxed) {
-                break;
-            }
-            if last_flush.elapsed() >= SCAN_BATCH_INTERVAL && !batch.is_empty() {
-                send_scan_batch(channel, &mut batch, count)?;
-                batch_bytes = 128;
-                last_flush = Instant::now();
-            }
-            match entry.map_err(|_| "无法读取目录项".to_string()).and_then(|entry| browse_entry(&root, entry)) {
-                Ok(Some(BrowseEntry::Directory(path, _))) => pending.push(path),
-                Ok(Some(BrowseEntry::File(file))) => {
-                    let bytes = serde_json::to_vec(&file).map_err(|_| "文件信息无法编码".to_string())?.len() + 1;
-                    if !batch.is_empty() && batch_bytes + bytes > SCAN_BATCH_BYTES {
-                        send_scan_batch(channel, &mut batch, count)?;
-                        batch_bytes = 128;
-                        last_flush = Instant::now();
-                    }
-                    if batch_bytes + bytes > SCAN_BATCH_BYTES {
-                        warnings.push("文件路径过长，已跳过该文件".into());
-                        continue;
-                    }
-                    batch_bytes += bytes;
-                    batch.push(file);
-                    count += 1;
-                    if batch.len() >= SCAN_BATCH_FILES {
-                        send_scan_batch(channel, &mut batch, count)?;
-                        batch_bytes = 128;
-                        last_flush = Instant::now();
-                    }
-                },
-                Ok(None) => {},
-                Err(message) => warnings.push(message),
-            }
-        }
-    }
-    send_scan_batch(channel, &mut batch, count)?;
-    let summary = json!({
-        "root": project_dir, "directory": directory,
-        "generatedAt": unix_milliseconds(SystemTime::now()), "count": count,
-        "warnings": warnings.finish(), "cancelled": cancelled.load(Ordering::Relaxed)
-    });
-    channel.send(json!({"type": "complete", "summary": summary.clone()}))
-        .map_err(|_| "文件发现结果通道已关闭，扫描已停止".to_string())?;
-    Ok(summary)
-}
-
-#[tauri::command(rename_all = "camelCase")]
-async fn core_scan_parquet(
-    app: tauri::AppHandle,
-    project_dir: String,
-    directory: String,
-    on_batch: Channel<Value>,
-) -> Result<Value, String> {
-    if !Path::new(&project_dir).is_absolute() {
-        return Err("请输入数据存储目录的绝对路径".into());
-    }
-    let cancelled = Arc::new(AtomicBool::new(false));
-    {
-        let state = app.state::<RuntimeState>();
-        let mut active = state.parquet_scan.lock().map_err(|_| "无法更新文件发现状态".to_string())?;
-        if let Some(previous) = active.as_ref() {
-            previous.cancelled.store(true, Ordering::Relaxed);
-        }
-        *active = Some(ParquetScan { root: path_key(Path::new(&project_dir)), cancelled: cancelled.clone() });
-    }
-    tauri::async_runtime::spawn_blocking(move || {
-        let result = (|| {
-            let (root, selected, directory) = browse_directory(&project_dir, &directory)?;
-            discover_parquet(&project_dir, root, selected, directory, &cancelled, &on_batch)
-        })();
-        let state = app.state::<RuntimeState>();
-        let mut active = state.parquet_scan.lock().map_err(|_| "无法更新文件发现状态".to_string())?;
-        if active.as_ref().is_some_and(|scan| Arc::ptr_eq(&scan.cancelled, &cancelled)) {
-            *active = None;
-        }
-        result
-    }).await.map_err(|_| "文件发现线程异常".to_string())?
-}
-
-#[tauri::command(rename_all = "camelCase")]
-fn core_cancel_parquet_scan(app: tauri::AppHandle, project_dir: String) -> Result<(), String> {
-    if !Path::new(&project_dir).is_absolute() {
-        return Err("请输入数据存储目录的绝对路径".into());
-    }
-    let state = app.state::<RuntimeState>();
-    let active = state.parquet_scan.lock().map_err(|_| "无法读取文件发现状态".to_string())?;
-    if let Some(scan) = active.as_ref().filter(|scan| scan.root == path_key(Path::new(&project_dir))) {
-        scan.cancelled.store(true, Ordering::Relaxed);
-    }
-    Ok(())
-}
-
 #[tauri::command(rename_all = "camelCase")]
 async fn core_parquet_index_status(app: tauri::AppHandle, project_dir: String) -> Result<Value, String> {
     invoke_blocking(app, project_dir, "research-index-status", None, None).await
@@ -1057,8 +912,6 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             core_progress,
             core_list_directory,
-            core_scan_parquet,
-            core_cancel_parquet_scan,
             core_parquet_index_status,
             core_parquet_index_directory,
             core_build_parquet_index,
@@ -1077,4 +930,4 @@ fn main() {
         .expect("无法启动研究桌面窗口");
 }
 
-// AI_GENERATE_END ----------
+// AI_GENERATE_END -----------

@@ -1,4 +1,4 @@
-// AI_GENERATE_START----------
+// AI_GENERATE_START-----------
 
 import { useState, type ReactNode } from 'react';
 import { Button, ConfigProvider, Descriptions, Empty, Input, Modal, Progress, Select, Space, Tag, Tooltip, Typography } from 'antd';
@@ -119,7 +119,6 @@ function ResearchWorkspace({ settings, onConnected }: { settings: LocalCoreSetti
   const activities: CoreActivity[] = core.activities.filter((item) => item.status === 'RUNNING' && (item.kind === 'environment' ? core.loading : item.kind === 'dependencies' ? core.submitting || core.readingFiles : false));
   if (core.loading && !activities.some((item) => item.kind === 'environment')) activities.push({ kind: 'environment', status: 'RUNNING', label: '正在连接本机研究环境' });
   if (core.indexing) activities.push({ kind: 'scan', status: 'RUNNING', label: '正在建立 Parquet 索引，只读取变化文件的内部信息', completed: core.indexStatus?.indexedCount, total: core.indexStatus?.fileCount });
-  else if (core.scanning) activities.push({ kind: 'scan', status: 'RUNNING', label: `仅发现文件，已返回 ${(core.inventory?.files.length ?? 0).toLocaleString('zh-CN')} 个；总量未知` });
   if (core.submitting && !activities.some((item) => item.kind === 'dependencies')) activities.push({ kind: 'dependencies', status: 'RUNNING', label: '正在准备并提交请求' });
 
   const backtestColumns = [
@@ -191,7 +190,7 @@ function ResearchWorkspace({ settings, onConnected }: { settings: LocalCoreSetti
       <Space>
         <Tooltip title="数据目录与 Python 环境"><Button type="text" aria-label="数据目录与 Python 环境" icon={<SettingOutlined />} disabled={core.submitting} onClick={() => setEnvironmentOpen(true)} /></Tooltip>
         <Button type="text" aria-label={mode === 'dark' ? '切换浅色主题' : '切换深色主题'} icon={mode === 'dark' ? <SunOutlined /> : <MoonOutlined />} onClick={toggleMode} />
-        <Button icon={<ReloadOutlined />} aria-label={page === 'files' ? '刷新当前目录' : '刷新研究快照'} title={page === 'files' ? '刷新当前目录' : '刷新研究快照'} loading={page === 'files' ? core.browsing : core.loading} disabled={page === 'files' ? !core.configured || core.scanning : !core.configured || core.submitting} onClick={() => void (page === 'files' ? core.browseDirectory(core.inventory?.directory ?? '') : core.refresh())} />
+        <Button icon={<ReloadOutlined />} aria-label={page === 'files' ? '刷新当前目录' : '刷新研究快照'} title={page === 'files' ? '刷新当前目录' : '刷新研究快照'} loading={page === 'files' ? core.browsing : core.loading} disabled={page === 'files' ? !core.configured : !core.configured || core.submitting} onClick={() => void (page === 'files' ? core.browseDirectory(core.inventory?.directory ?? '') : core.refresh())} />
         <Button type="primary" icon={<PlusOutlined />} disabled={disabled} onClick={() => setWizardOpen(true)}>新建研究</Button>
       </Space>
     </header>
@@ -220,4 +219,4 @@ function ResearchWorkspace({ settings, onConnected }: { settings: LocalCoreSetti
   </div>;
 }
 
-// AI_GENERATE_END----------
+// AI_GENERATE_END-----------
