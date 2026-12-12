@@ -7,10 +7,9 @@
     "beforeDevCommand": "npm run build:core && npm --prefix ../stock-web run dev:desktop",
     "beforeBuildCommand": "npm run build:core && npm --prefix ../stock-web run build:desktop",
     "devUrl": "http://127.0.0.1:1420",
-    "frontendDist": "../../stock-web/dist"
+    "frontendDist": "../../stock-web/dist-desktop"
   },
   "app": {
-    "withGlobalTauri": true,
     "windows": [
       {
         "label": "main",

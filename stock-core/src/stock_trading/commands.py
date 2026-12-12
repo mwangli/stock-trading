@@ -1,4 +1,4 @@
-# AI_GENERATE_START---------------------- ---------
+# AI_GENERATE_START----------------------- ----------
 
 from __future__ import annotations
 
@@ -977,6 +977,44 @@ def model_research(
     )
 
 
+@app.command("model-candidates")
+def model_candidates(
+    output: Path = typer.Option(..., "--output", help="新的研究制品目录，禁止覆盖。"),
+    start: str = typer.Option(..., "--start", help="信号开始日期 YYYY-MM-DD。"),
+    end: str = typer.Option(..., "--end", help="信号结束日期 YYYY-MM-DD。"),
+    prepared_dir: Path = typer.Option(Path("data/models/prepared/L1_daily"), "--prepared-dir"),
+    market_dir: Path = typer.Option(Path("data/market"), "--market-dir"),
+    rolling: bool = typer.Option(True, "--rolling/--no-rolling", help="执行无重叠的滚动研究。"),
+) -> None:
+    """隔离比较方向、原始收益、XGBoost 与 GRU，不登记或激活模型。"""
+    from stock_trading.research.candidates import run_candidate_study
+
+    result = run_candidate_study(
+        prepared_dir.resolve(), market_dir.resolve(), output.resolve(),
+        date.fromisoformat(start), date.fromisoformat(end), rolling=rolling,
+    )
+    echo(json.dumps({"artifactPath": str(output.resolve()), "decision": result["decision"]}, ensure_ascii=False))
+
+
+@app.command("model-r2a")
+def model_r2a(
+    output: Path = typer.Option(..., "--output", help="新的 R2-A 研究制品目录，禁止覆盖。"),
+    start: str = typer.Option(..., "--start", help="信号开始日期 YYYY-MM-DD。"),
+    end: str = typer.Option(..., "--end", help="信号结束日期 YYYY-MM-DD。"),
+    prepared_dir: Path = typer.Option(Path("data/models/prepared/L1_daily"), "--prepared-dir"),
+    market_dir: Path = typer.Option(Path("data/market"), "--market-dir"),
+    rolling: bool = typer.Option(True, "--rolling/--no-rolling", help="执行无重叠的滚动研究。"),
+) -> None:
+    """隔离评估可成交概率、条件收益及联合排序，不登记或激活模型。"""
+    from stock_trading.research.r2a_study import run_r2a_study
+
+    result = run_r2a_study(
+        prepared_dir.resolve(), market_dir.resolve(), output.resolve(),
+        date.fromisoformat(start), date.fromisoformat(end), rolling=rolling,
+    )
+    echo(json.dumps({"artifactPath": str(output.resolve()), "decision": result["decision"]}, ensure_ascii=False))
+
+
 @app.command("trade-buy")
 def trade_buy() -> None:
     """使用当前模型执行买入。"""
@@ -1062,4 +1100,4 @@ def main() -> None:
         raise SystemExit(1) from None
 
 
-# AI_GENERATE_END---------------------- ---------
+# AI_GENERATE_END----------------------- ----------

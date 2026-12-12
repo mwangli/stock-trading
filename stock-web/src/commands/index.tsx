@@ -1,7 +1,7 @@
 // AI_GENERATE_START-
 
 import CommandWorkspace from './CommandWorkspace';
-import { webCommandTransport } from './transport';
+import { webCommandTransport } from './webTransport';
 
 export default function CommandsPage() {
   return <CommandWorkspace transport={webCommandTransport} />;

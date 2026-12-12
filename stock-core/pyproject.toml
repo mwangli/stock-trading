@@ -20,6 +20,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+research = ["torch>=2.6,<3"]
 test = [
     "pytest>=8,<9",
     "pytest-cov>=6,<7",
@@ -30,6 +31,14 @@ test = [
 stock = "stock_trading.commands:main"
 stock-core-task = "stock_trading.runtime.cli:main"
 stock-core-serve = "stock_trading.runtime.server:main"
+
+[tool.uv.sources]
+torch = { index = "pytorch-cpu" }
+
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
 
 [tool.setuptools]
 package-dir = {"" = "src"}

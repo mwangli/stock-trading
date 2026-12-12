@@ -20,6 +20,7 @@ export default defineConfig(({ mode }) => {
       },
     },
     build: {
+      outDir: desktop ? 'dist-desktop' : 'dist',
       rollupOptions: {
         output: {
           manualChunks: {

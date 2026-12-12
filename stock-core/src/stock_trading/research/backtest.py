@@ -1,19 +1,20 @@
-# AI_GENERATE_START-----13-------------- -------------------------------
+# AI_GENERATE_START------13-------------- -------------------------------
 
 from __future__ import annotations
 
 import json
 import logging
 import math
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from datetime import date
 from decimal import Decimal, ROUND_HALF_UP
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
 
 from stock_trading.config import AppConfig, TRADING_TIME_CONTRACT
-from stock_trading.market.domain import limit_price, limit_rate, recent_limit_down_count
+from stock_trading.market.domain import limit_price, limit_rate, tradable_days
 from stock_trading.market.domain import normalize_instrument, to_market_code
 from stock_trading.market.storage import ParquetMarketStore
 from stock_trading.market.transform import (
@@ -33,7 +34,31 @@ from stock_trading.utils.logging_utils import set_log_context, should_log_progre
 
 LOGGER = logging.getLogger(__name__)
 
-BACKTEST_ENGINE_CONTRACT_VERSION = "portfolio-state-machine-v1"
+BACKTEST_ENGINE_CONTRACT_VERSION = "portfolio-state-machine-v2"
+
+
+def window_benchmark_valid(
+    windows: pd.DataFrame, daily: pd.DataFrame, side: str
+) -> pd.Series:
+    required = (f"{side}_complete", f"{side}_vwap", f"{side}_low", f"{side}_high")
+    if not all(field in windows for field in required) or not {"low", "high"}.issubset(daily.columns):
+        return pd.Series(False, index=windows.index, dtype=bool)
+    raw = daily.reindex(windows.index)
+    values = pd.DataFrame({
+        "price": pd.to_numeric(windows[f"{side}_vwap"], errors="coerce"),
+        "low": pd.to_numeric(windows[f"{side}_low"], errors="coerce"),
+        "high": pd.to_numeric(windows[f"{side}_high"], errors="coerce"),
+        "daily_low": pd.to_numeric(raw["low"], errors="coerce"),
+        "daily_high": pd.to_numeric(raw["high"], errors="coerce"),
+    })
+    valid = windows[f"{side}_complete"].fillna(False).eq(True)
+    valid &= np.isfinite(values).all(axis=1) & values.gt(0).all(axis=1)
+    valid &= values["low"].le(values["high"]) & values["daily_low"].le(values["daily_high"])
+    valid &= values["low"].ge(values["daily_low"] - 0.001)
+    valid &= values["high"].le(values["daily_high"] + 0.001)
+    valid &= values["price"].between(values["low"] - 0.01, values["high"] + 0.01)
+    valid &= values["price"].between(values["daily_low"] - 0.01, values["daily_high"] + 0.01)
+    return valid.astype(bool)
 
 
 @dataclass(frozen=True)
@@ -53,6 +78,7 @@ class BacktestConfig:
     max_holding_days: int = 5
     limit_down_lookback_days: int = 10
     max_recent_limit_downs: int = 2
+    settlement_end_date: str | None = None
 
     def __post_init__(self) -> None:
         if self.initial_cash <= 0 or self.min_price <= 0 or self.max_price < self.min_price:
@@ -89,6 +115,16 @@ class Position:
     source_window_id: str | None = None
 
 
+@dataclass
+class BacktestMarketCache:
+    signal_policy: tuple[int, int] = (10, 2)
+    source_contract: tuple[str, ...] | None = None
+    daily: dict[str, pd.DataFrame] = field(default_factory=dict)
+    signal_tradable: dict[str, pd.Series] = field(default_factory=dict)
+    windows: dict[str, pd.DataFrame] = field(default_factory=dict)
+    morning: dict[str, pd.DataFrame] = field(default_factory=dict)
+
+
 class PortfolioBacktester:
     """按模型时间合同使用完整横截面排名模拟先卖后买。"""
 
@@ -104,6 +140,7 @@ class PortfolioBacktester:
         position_slots: int = 1,
         max_position_fraction: float = 1.0,
         rank_weights: tuple[float, float, float] | None = None,
+        market_cache: BacktestMarketCache | None = None,
     ) -> None:
         if ranking_column not in {"model_rank", "stable_rank"}:
             raise ValueError("ranking_column must be model_rank or stable_rank")
@@ -143,9 +180,18 @@ class PortfolioBacktester:
             for row in stocks.itertuples(index=False)
             if pd.notna(row.out_date)
         }
-        self._daily: dict[str, pd.DataFrame] = {}
-        self._windows: dict[str, pd.DataFrame] = {}
-        self._morning: dict[str, pd.DataFrame] = {}
+        signal_policy = (config.limit_down_lookback_days, config.max_recent_limit_downs)
+        cache = market_cache or BacktestMarketCache(signal_policy=signal_policy)
+        if cache.signal_policy != signal_policy:
+            raise ValueError("行情缓存的日线候选规则与回测配置不同")
+        source_contract = (str(market_store._root.resolve()), str(calendar_path.resolve()), model_spec.data_level, model_spec.strategy.price_benchmark)
+        if cache.source_contract is not None and cache.source_contract != source_contract:
+            raise ValueError("行情缓存不能跨数据来源、日历或行情合同复用")
+        cache.source_contract = source_contract
+        self._daily = cache.daily
+        self._signal_tradable = cache.signal_tradable
+        self._windows = cache.windows
+        self._morning = cache.morning
         self._buy_reject_cache: dict[tuple[str, str, date, date], str | None] = {}
 
     def run(self, artifact_dir: Path) -> dict[str, object]:
@@ -164,6 +210,11 @@ class PortfolioBacktester:
         settlement_end = self._calendar[
             min(last_buy_index + self._config.max_holding_days, len(self._calendar) - 1)
         ]
+        if self._config.settlement_end_date is not None:
+            cutoff = pd.Timestamp(self._config.settlement_end_date)
+            if cutoff < last_buy_date:
+                raise ValueError("结算截止日不能早于最后买入日")
+            settlement_end = min(settlement_end, cutoff)
         simulation_dates = self._calendar[
             (self._calendar >= first_buy_date) & (self._calendar <= settlement_end)
         ]
@@ -313,6 +364,10 @@ class PortfolioBacktester:
             amount = pd.to_numeric(daily["amount"], errors="coerce")
             daily["vwap"] = (amount / volume).where(volume > 0)
             self._daily[code] = daily
+            self._signal_tradable[code] = tradable_days(
+                daily, code, 0.0, float("inf"),
+                self._config.limit_down_lookback_days, self._config.max_recent_limit_downs,
+            )
             if self._model_spec.strategy.price_benchmark == "window-vwap":
                 windows = self._market_store.read_minute_summaries(
                     code, self._calendar.min().date(), self._calendar.max().date()
@@ -324,6 +379,10 @@ class PortfolioBacktester:
                 )
                 if not windows.empty:
                     require_window_contract(self._windows[code])
+                    for side in ("buy", "sell", "pm_sell"):
+                        self._windows[code][f"{side}_benchmark_valid"] = window_benchmark_valid(
+                            self._windows[code], daily, side
+                        )
             if self._model_spec.data_level == "L3":
                 morning = self._market_store.read_minute1_morning_summaries(code)
                 self._morning[code] = (
@@ -508,17 +567,12 @@ class PortfolioBacktester:
             return "PREDICTION_DAY_UNTRADABLE"
         if str(prediction["is_st"]) == "1":
             return "ST_EXCLUDED"
-        if recent_limit_down_count(
-            self._daily[code],
-            code,
-            decision_daily_date,
-            self._config.limit_down_lookback_days,
-        ) > self._config.max_recent_limit_downs:
-            return "RECENT_LIMIT_DOWNS"
         if reference_price is None:
             reference_price = float(prediction["close"])
         if not self._config.min_price <= reference_price <= self._config.max_price:
             return "PRICE_OUT_OF_RANGE"
+        if not bool(self._signal_tradable[code].get(pd.Timestamp(decision_daily_date), False)):
+            return "RECENT_LIMIT_DOWNS"
         buy_daily = self._daily_row(code, buy_date)
         if buy_daily is None:
             return "BUY_DAY_DATA_MISSING"
@@ -528,6 +582,8 @@ class PortfolioBacktester:
             window = self._window_row(self._windows[code], buy_date)
             if window is None or not bool(window["buy_complete"]):
                 return "BUY_WINDOW_INCOMPLETE"
+            if not bool(window["buy_benchmark_valid"]):
+                return "BUY_WINDOW_INVALID"
             if _buy_locked_at_limit(code, buy_daily, window):
                 return "LIMIT_UP_LOCKED"
         else:
@@ -551,6 +607,8 @@ class PortfolioBacktester:
             prefix = "pm_sell" if self._model_spec.data_level == "L3" else "sell"
             if window is None or not bool(window[f"{prefix}_complete"]):
                 return None, "SELL_WINDOW_INCOMPLETE"
+            if not bool(window[f"{prefix}_benchmark_valid"]):
+                return None, "SELL_WINDOW_INVALID"
             if _sell_locked_at_limit(code, daily, window, f"{prefix}_high"):
                 return None, "LIMIT_DOWN_LOCKED"
             benchmark = float(window[f"{prefix}_vwap"])
@@ -1081,4 +1139,4 @@ def read_backtest_summary(directory: Path) -> dict[str, object]:
     """读取模型回测摘要。"""
     return json.loads((directory / "summary.json").read_text(encoding="utf-8"))
 
-# AI_GENERATE_END-----13-------------- -------------------------------
+# AI_GENERATE_END------13-------------- -------------------------------

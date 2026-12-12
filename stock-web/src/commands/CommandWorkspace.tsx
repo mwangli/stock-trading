@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Alert, Button, Card, Col, Descriptions, Empty, Form, Input, InputNumber, Row, Select, Space, Switch, Table, Tag, Typography } from 'antd';
 import { ReloadOutlined, UploadOutlined } from '@ant-design/icons';
-import { commandError, isRunning, type CommandCatalog, type CommandDefinition, type CommandRequest, type CommandRun, type CommandTransport, type ParameterValue, type RunStatus } from './transport';
+import { commandError, isRunning, type CommandCatalog, type CommandDefinition, type CommandRequest, type CommandRun, type CommandTransport, type ParameterValue, type RunStatus } from './contracts';
 import './styles.css';
 
 const STATUS: Record<RunStatus, { text: string; color: string }> = {

@@ -2,7 +2,8 @@
 
 import { useEffect, useState } from 'react';
 import { Alert, Button, Checkbox, Descriptions, Form, Input, InputNumber, Modal, Select, Space, Steps, Typography } from 'antd';
-import { DEFAULT_RESEARCH_DIR, commandError, type CoreEnvironment, type LocalCoreSettings, type ParameterValue } from '../commands/transport';
+import { commandError, type ParameterValue } from '../commands/contracts';
+import { DEFAULT_RESEARCH_DIR, type CoreEnvironment, type LocalCoreSettings } from './localBridge';
 import { DATA_LEVELS, type DataLevel, type ResearchModel } from './types';
 import { TextPages } from './WorkspaceViews';
 

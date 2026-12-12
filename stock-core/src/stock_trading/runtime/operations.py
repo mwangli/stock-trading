@@ -1,4 +1,4 @@
-# AI_GENERATE_START---
+# AI_GENERATE_START----
 
 from __future__ import annotations
 
@@ -119,7 +119,10 @@ def execute(config: AppConfig, action: str, parameters: dict[str, Any]) -> dict[
         return cleanup_workflow(config, today)
     if action == "after-close":
         results: dict[str, Any] = {}
-        levels = [1, 2] + ([3] if selected.data_level == "L3" else [])
+        levels = (
+            [1] if selected.data_level == "L1"
+            else [1, 2] + ([3] if selected.data_level == "L3" else [])
+        )
         for level in levels:
             collected = execute(config, "data-collect", {"level": level})
             results[f"collect{level}"] = collected
@@ -143,4 +146,4 @@ def execute(config: AppConfig, action: str, parameters: dict[str, Any]) -> dict[
         return import_package(config, parameters["packageId"])
     raise ValueError("不支持的命令")
 
-# AI_GENERATE_END---
+# AI_GENERATE_END----
