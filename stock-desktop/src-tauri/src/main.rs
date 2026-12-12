@@ -1,4 +1,4 @@
-// AI_GENERATE_START ---------
+// AI_GENERATE_START ----------
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
@@ -624,7 +624,7 @@ async fn invoke_blocking(
                 let capability = dependency_capability(action)?;
                 environment = ensure_dependencies(&app, &environment, capability)
                     .map_err(|error| format!("{error}；任务尚未提交"))?;
-            } else if matches!(verb, "research-file-metadata" | "research-preview") {
+            } else if matches!(verb, "research-file-metadata" | "research-preview" | "research-index-build") {
                 environment = ensure_dependencies(&app, &environment, "parquet")
                     .map_err(|error| format!("{error}；文件操作尚未开始"))?;
             }
@@ -957,6 +957,25 @@ fn core_cancel_parquet_scan(app: tauri::AppHandle, project_dir: String) -> Resul
 }
 
 #[tauri::command(rename_all = "camelCase")]
+async fn core_parquet_index_status(app: tauri::AppHandle, project_dir: String) -> Result<Value, String> {
+    invoke_blocking(app, project_dir, "research-index-status", None, None).await
+}
+
+#[tauri::command(rename_all = "camelCase")]
+async fn core_parquet_index_directory(
+    app: tauri::AppHandle,
+    project_dir: String,
+    directory: String,
+) -> Result<Value, String> {
+    invoke_blocking(app, project_dir, "research-index-directory", Some(json!({"directory": directory})), None).await
+}
+
+#[tauri::command(rename_all = "camelCase")]
+async fn core_build_parquet_index(app: tauri::AppHandle, project_dir: String) -> Result<Value, String> {
+    invoke_blocking(app, project_dir, "research-index-build", None, None).await
+}
+
+#[tauri::command(rename_all = "camelCase")]
 async fn core_parquet_metadata(
     app: tauri::AppHandle,
     project_dir: String,
@@ -1040,6 +1059,9 @@ fn main() {
             core_list_directory,
             core_scan_parquet,
             core_cancel_parquet_scan,
+            core_parquet_index_status,
+            core_parquet_index_directory,
+            core_build_parquet_index,
             core_parquet_metadata,
             core_preview_parquet,
             core_environment,
@@ -1055,4 +1077,4 @@ fn main() {
         .expect("无法启动研究桌面窗口");
 }
 
-// AI_GENERATE_END ---------
+// AI_GENERATE_END ----------

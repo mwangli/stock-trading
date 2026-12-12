@@ -1,10 +1,11 @@
-// AI_GENERATE_START----
+// AI_GENERATE_START-----
 
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Button, Empty, Input, Modal, Select, Space, Typography } from 'antd';
 import { ArrowLeftOutlined, FileTextOutlined, FolderOutlined, ReloadOutlined } from '@ant-design/icons';
-import { commandError, type LocalCoreSettings } from '../commands/transport';
-import { formatTime, type ParquetFileMetadata, type ParquetInventory, type ParquetPreviewData, type ResearchDataFile } from './types';
+import { commandError } from '../commands/contracts';
+import type { LocalCoreSettings } from './localBridge';
+import { formatTime, type ParquetFileMetadata, type ParquetIndexStatus, type ParquetInventory, type ParquetPreviewData, type ResearchDataFile } from './types';
 import { PagedTable, TextPages } from './WorkspaceViews';
 
 type PreviewRow = { index: number; values: Record<string, unknown> };
@@ -12,13 +13,13 @@ type BrowserItem = { key: string; path: string } & ({ kind: 'directory' } | { ki
 interface ParquetPreviewProps {
   inventory: ParquetInventory | null;
   settings: LocalCoreSettings;
-  scanning: boolean;
+  indexStatus: ParquetIndexStatus | null;
+  indexing: boolean;
   browsing: boolean;
   connected: boolean;
   scanError: string;
   onBrowse: (directory: string) => Promise<void>;
-  onDiscover: () => Promise<void>;
-  onCancel: () => Promise<void>;
+  onBuildIndex: () => Promise<void>;
   onInspect: (file: ResearchDataFile, verifyFrequency?: boolean) => Promise<ParquetFileMetadata>;
   onPreview: (file: ResearchDataFile, columns: string[]) => Promise<ParquetPreviewData>;
   onSettings: () => void;
@@ -28,7 +29,7 @@ const cellText = (value: unknown): string => typeof value === 'string' ? value :
 const fileSize = (value: number) => value < 1024 ? `${value} B` : value < 1024 * 1024 ? `${(value / 1024).toFixed(1)} KiB` : `${(value / 1024 / 1024).toFixed(1)} MiB`;
 const fileName = (path: string) => path.split(/[\\/]/).pop() ?? path;
 
-export default function ParquetPreview({ inventory, settings, scanning, browsing, connected, scanError, onBrowse, onDiscover, onCancel, onInspect, onPreview, onSettings }: ParquetPreviewProps) {
+export default function ParquetPreview({ inventory, settings, indexStatus, indexing, browsing, connected, scanError, onBrowse, onBuildIndex, onInspect, onPreview, onSettings }: ParquetPreviewProps) {
   const [category, setCategory] = useState('');
   const [query, setQuery] = useState('');
   const [selectedPath, setSelectedPath] = useState<string | null>(null);
@@ -82,6 +83,8 @@ export default function ParquetPreview({ inventory, settings, scanning, browsing
   }, [selected?.path, selected?.size, selected?.modifiedNs, connected, onInspect]);
 
   const categories = useMemo(() => {
+    const indexed = inventory?.categories ?? indexStatus?.categories;
+    if (indexed) return indexed;
     const counts = new Map<string, { key: string; label: string; count: number }>();
     for (const file of allFiles) {
       const item = counts.get(file.categoryKey);
@@ -89,7 +92,7 @@ export default function ParquetPreview({ inventory, settings, scanning, browsing
       else counts.set(file.categoryKey, { key: file.categoryKey, label: file.categoryLabel, count: 1 });
     }
     return [...counts.values()].sort((left, right) => left.label.localeCompare(right.label, 'zh-CN'));
-  }, [allFiles]);
+  }, [allFiles, indexStatus?.categories, inventory?.categories]);
   const items = useMemo<BrowserItem[]>(() => {
     const needle = query.trim().toLowerCase();
     const directories: BrowserItem[] = category ? [] : (inventory?.directories ?? []).filter((directory) => directory.path.toLowerCase().includes(needle)).map((directory) => ({ key: `directory:${directory.path}`, kind: 'directory', path: directory.path }));
@@ -102,9 +105,14 @@ export default function ParquetPreview({ inventory, settings, scanning, browsing
   const group = Math.min(columnGroup, groupCount - 1);
   const rows = useMemo(() => preview?.rows.map((values, index) => ({ index, values })) ?? [], [preview]);
   const directory = inventory?.directory ?? '';
-  const scope = inventory?.recursive
-    ? inventory.complete ? `子目录发现完成，共 ${allFiles.length.toLocaleString('zh-CN')} 个 Parquet` : `已发现 ${allFiles.length.toLocaleString('zh-CN')} 个 Parquet，${scanning ? '继续发现中' : '发现未完成'}`
-    : `当前目录，不含子目录：${inventory?.directories.length ?? 0} 个目录，${allFiles.length.toLocaleString('zh-CN')} 个 Parquet`;
+  const currentIndex = inventory?.indexStatus ?? indexStatus;
+  const scope = currentIndex?.status === 'READY'
+    ? `索引已就绪：全库 ${currentIndex.fileCount.toLocaleString('zh-CN')} 个 Parquet，当前目录 ${allFiles.length.toLocaleString('zh-CN')} 个文件`
+    : indexing || currentIndex?.status === 'INDEXING'
+      ? `正在建立索引，当前目录可直接浏览；已识别 ${currentIndex?.indexedCount.toLocaleString('zh-CN') ?? '0'} 个文件`
+      : currentIndex?.status === 'FAILED'
+        ? `索引更新未完成，仍可浏览当前目录；已保留上次可用分类`
+        : `尚未建立索引，当前目录 ${allFiles.length.toLocaleString('zh-CN')} 个 Parquet 可直接浏览`;
   const inspectionError = metadataError || metadata?.error || selected?.error || '';
 
   const returnToFiles = () => {
@@ -168,15 +176,15 @@ export default function ParquetPreview({ inventory, settings, scanning, browsing
       if (metadataRequest.current === current) setMetadataLoading(false);
     }
   };
-  const emptyText = browsing ? '正在读取当前目录，不检查子目录或文件内容' : scanning ? '正在发现子目录，文件分批显示' : scanError ? '目录读取未完成，请刷新或查看错误' : query || category ? '没有匹配的目录或文件，请调整条件' : inventory ? '当前范围没有目录或 Parquet 文件' : '设置研究根目录后浏览本机文件';
+  const emptyText = browsing ? '正在读取当前目录，不检查子目录或文件内容' : indexing ? '正在建立索引，当前目录会在读取后显示' : scanError ? '目录读取或索引更新未完成，请刷新或查看错误' : query || category ? '没有匹配的目录或文件，请调整条件' : inventory ? '当前范围没有目录或 Parquet 文件' : '设置研究根目录后浏览本机文件';
 
   return <div className="rw-data-browser">
     <section className="rw-surface rw-data-workspace">
       <div className="rw-file-toolbar">
         <Select className="rw-file-category" aria-label="Parquet 数据分类" value={category} onChange={(value) => changeFilter(value, query)} options={[{ value: '', label: '全部目录与文件' }, ...categories.map((item) => ({ value: item.key, label: `${item.label} (${item.count.toLocaleString('zh-CN')})` }))]} />
-        <Input.Search className="rw-search" aria-label="搜索当前清单" placeholder={inventory?.recursive && !inventory.complete ? '仅搜索已发现文件' : '搜索当前清单'} value={query} onChange={(event) => changeFilter(category, event.target.value)} allowClear />
+        <Input.Search className="rw-search" aria-label="搜索当前清单" placeholder="搜索当前目录" value={query} onChange={(event) => changeFilter(category, event.target.value)} allowClear />
         <Button icon={<ReloadOutlined />} aria-label="刷新当前目录" title="刷新当前目录，不递归" loading={browsing} disabled={!settings.projectDir} onClick={() => void onBrowse(directory)} />
-        {scanning ? <Button onClick={() => void onCancel()}>停止发现</Button> : <Button disabled={!inventory || browsing} onClick={() => void onDiscover()}>发现子目录</Button>}
+        <Button loading={indexing} disabled={!connected || browsing} onClick={() => void onBuildIndex()}>{currentIndex?.status === 'FAILED' ? '重新建立索引' : '检查并更新索引'}</Button>
       </div>
       <div className="rw-scan-scope">
         <Button type="text" size="small" disabled={!directory || browsing} onClick={() => void onBrowse('')}>根目录</Button>
@@ -204,7 +212,7 @@ export default function ParquetPreview({ inventory, settings, scanning, browsing
           { title: '大小', key: 'size', width: 80, render: (_: unknown, item: BrowserItem) => item.kind === 'directory' ? '—' : fileSize(item.file.size) },
           { title: '操作', key: 'action', width: 90, render: (_: unknown, item: BrowserItem) => item.kind === 'directory' ? <Button type="link" onClick={() => void onBrowse(item.path)}>进入目录</Button> : <Button type="link" disabled={!connected} onClick={() => void openFile(item.file)}>预览数据</Button> },
         ]} locale={{ emptyText: <div className="rw-empty"><Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={emptyText} />{!settings.projectDir ? <Button type="primary" onClick={onSettings}>设置研究目录</Button> : null}</div> }} />
-        <div className="rw-section-head"><Typography.Text className="rw-caption rw-file-summary" ellipsis title={`${scope}。仅统计本清单，分类与数量不代表覆盖率或质量通过。`}>{scope}</Typography.Text>{scanError && <Button type="link" onClick={() => setFullValue({ title: '目录发现错误', text: scanError })}>查看错误</Button>}</div>
+        <div className="rw-section-head"><Typography.Text className="rw-caption rw-file-summary" ellipsis title={`${scope}。分类来自已验证文件索引，文件变化后需更新索引；不代表数据覆盖率或质量通过。`}>{scope}</Typography.Text>{(scanError || currentIndex?.error) && <Button type="link" onClick={() => setFullValue({ title: '文件索引或目录读取错误', text: scanError || currentIndex?.error || '' })}>查看错误</Button>}</div>
       </>}
     </section>
     <aside className="rw-data-inspector">
@@ -230,4 +238,4 @@ export default function ParquetPreview({ inventory, settings, scanning, browsing
   </div>;
 }
 
-// AI_GENERATE_END----
+// AI_GENERATE_END-----

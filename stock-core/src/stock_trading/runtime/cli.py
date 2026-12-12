@@ -1,4 +1,4 @@
-# AI_GENERATE_START----
+# AI_GENERATE_START-----
 
 from __future__ import annotations
 
@@ -82,7 +82,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="研究与线上运行共用的结构化任务入口")
     parser.add_argument("--home", type=Path)
     parser.add_argument("--environment", choices=("local", "server"), default=os.getenv("STOCK_CORE_MODE", "local"))
-    parser.add_argument("verb", choices=("catalog", "research-snapshot", "research-files", "research-file-metadata", "research-preview", "submit", "list", "get", "logs", "worker", "by-request"))
+    parser.add_argument("verb", choices=("catalog", "research-snapshot", "research-file-metadata", "research-preview", "research-index-status", "research-index-directory", "research-index-build", "submit", "list", "get", "logs", "worker", "by-request"))
     parser.add_argument("--run-id")
     parser.add_argument("--request-id")
     args = parser.parse_args()
@@ -98,18 +98,28 @@ def main() -> None:
                 raise ValueError("研究快照仅限本地研究环境")
             from stock_trading.runtime.research_snapshot import snapshot
             result = snapshot(AppConfig.from_env(project_dir=home))
-        elif args.verb in {"research-files", "research-file-metadata", "research-preview"}:
+        elif args.verb.startswith("research-index-"):
             if args.environment != "local":
-                raise ValueError("文件扫描与预览仅限本地研究环境")
-            from stock_trading.runtime.parquet_inventory import inspect_parquet, preview_parquet, report_progress, scan_parquet
-            if args.verb == "research-files":
-                result = scan_parquet(home, report_progress)
+                raise ValueError("文件索引仅限本地研究环境")
+            from stock_trading.runtime.parquet_inventory import build_parquet_index, indexed_parquet_directory, parquet_index_status
+            if args.verb == "research-index-status":
+                result = parquet_index_status(home)
+            elif args.verb == "research-index-build":
+                result = build_parquet_index(home)
             else:
                 content = sys.stdin.read(1_048_577)
                 if len(content.encode("utf-8")) > 1_048_576:
                     raise ValueError("文件请求过大")
-                request = json.loads(content)
-                result = inspect_parquet(home, request) if args.verb == "research-file-metadata" else preview_parquet(home, request)
+                result = indexed_parquet_directory(home, json.loads(content))
+        elif args.verb in {"research-file-metadata", "research-preview"}:
+            if args.environment != "local":
+                raise ValueError("文件扫描与预览仅限本地研究环境")
+            from stock_trading.runtime.parquet_inventory import inspect_parquet, preview_parquet
+            content = sys.stdin.read(1_048_577)
+            if len(content.encode("utf-8")) > 1_048_576:
+                raise ValueError("文件请求过大")
+            request = json.loads(content)
+            result = inspect_parquet(home, request) if args.verb == "research-file-metadata" else preview_parquet(home, request)
         else:
             store = JobStore(home)
             if args.verb == "worker":
@@ -146,4 +156,4 @@ def main() -> None:
 if __name__ == "__main__":
     main()
 
-# AI_GENERATE_END----
+# AI_GENERATE_END-----

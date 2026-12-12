@@ -1,4 +1,4 @@
-// AI_GENERATE_START------
+// AI_GENERATE_START-------
 
 export type ResearchPage = 'overview' | 'records' | 'files' | 'assets' | 'plan' | 'delivery' | 'tasks';
 export type DataLevel = 'L1' | 'L2' | 'L3';
@@ -41,6 +41,21 @@ export interface ResearchDataFile extends ParquetFileMetadata {
   modifiedNs: string;
 }
 
+export interface ParquetCategory {
+  key: string;
+  label: string;
+  count: number;
+}
+
+export interface ParquetIndexStatus {
+  status: 'MISSING' | 'INDEXING' | 'READY' | 'FAILED';
+  fileCount: number;
+  indexedCount: number;
+  finishedAt: number | null;
+  error: string | null;
+  categories: ParquetCategory[];
+}
+
 export interface ParquetInventory {
   root: string;
   directory: string;
@@ -50,6 +65,8 @@ export interface ParquetInventory {
   directories: { path: string }[];
   files: ResearchDataFile[];
   warnings: string[];
+  categories?: ParquetCategory[];
+  indexStatus?: ParquetIndexStatus;
 }
 
 export interface ParquetDiscoverySummary {
@@ -134,4 +151,4 @@ export const comparisonIssue = (items: ResearchBacktest[]): string => {
   return '';
 };
 
-// AI_GENERATE_END------
+// AI_GENERATE_END-------

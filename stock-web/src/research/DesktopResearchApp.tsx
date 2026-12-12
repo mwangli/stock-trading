@@ -1,9 +1,10 @@
-// AI_GENERATE_START---------
+// AI_GENERATE_START----------
 
 import { useState, type ReactNode } from 'react';
 import { Button, ConfigProvider, Descriptions, Empty, Input, Modal, Progress, Select, Space, Tag, Tooltip, Typography } from 'antd';
 import { ArrowLeftOutlined, DatabaseOutlined, DownOutlined, DownloadOutlined, ExperimentOutlined, HistoryOutlined, LineChartOutlined, MoonOutlined, PlusOutlined, ReloadOutlined, SettingOutlined, SunOutlined, ToolOutlined, UnorderedListOutlined, UpOutlined } from '@ant-design/icons';
-import { DEFAULT_RESEARCH_DIR, isRunning, type CommandRun, type CoreActivity, type LocalCoreSettings, type ParameterValue, type RunStatus } from '../commands/transport';
+import { isRunning, type CommandRun, type ParameterValue, type RunStatus } from '../commands/contracts';
+import { DEFAULT_RESEARCH_DIR, type CoreActivity, type LocalCoreSettings } from './localBridge';
 import { useAppTheme } from '../theme/AppThemeProvider';
 import ParquetPreview from './ParquetPreview';
 import ResearchChart from './ResearchChart';
@@ -23,7 +24,7 @@ const NAVIGATION: { key: ResearchPage; label: string; icon: ReactNode }[] = [
   { key: 'delivery', label: '模型交付', icon: <DownloadOutlined /> },
   { key: 'tasks', label: '任务中心', icon: <UnorderedListOutlined /> },
 ];
-const PAGE_HINTS: Record<ResearchPage, string> = { overview: '当前模型与已闭环研究证据', records: '在相同口径下比较历史研究', files: '文件发现、真实记录与字段检查', assets: '发现制品，并保留复用证据', plan: '按需要采集、派生与准备样本', delivery: '将选定模型交付服务器推理', tasks: '本地任务、执行阶段与原始结果' };
+const PAGE_HINTS: Record<ResearchPage, string> = { overview: '当前模型与已闭环研究证据', records: '在相同口径下比较历史研究', files: '本机 Parquet 索引、分类与按需预览', assets: '发现制品，并保留复用证据', plan: '按需要采集、派生与准备样本', delivery: '将选定模型交付服务器推理', tasks: '本地任务、执行阶段与原始结果' };
 const RUN_LABELS: Record<RunStatus, string> = { PENDING: '等待执行', RUNNING: '执行中', SUCCEEDED: '执行完成', PARTIAL: '部分完成', FAILED: '执行失败', INTERRUPTED: '执行中断' };
 const PHASES = [{ key: 'collect', label: '采集行情' }, { key: 'generate', label: '派生数据' }, { key: 'prepare', label: '准备样本' }, { key: 'train', label: '模型训练' }, { key: 'backtest', label: '毛收益回测' }];
 
@@ -117,7 +118,8 @@ function ResearchWorkspace({ settings, onConnected }: { settings: LocalCoreSetti
   const completedPhases = phases.filter((phase) => core.logs.some((line) => line.includes(`RESEARCH_STEP ${phase.key} DONE`))).length;
   const activities: CoreActivity[] = core.activities.filter((item) => item.status === 'RUNNING' && (item.kind === 'environment' ? core.loading : item.kind === 'dependencies' ? core.submitting || core.readingFiles : false));
   if (core.loading && !activities.some((item) => item.kind === 'environment')) activities.push({ kind: 'environment', status: 'RUNNING', label: '正在连接本机研究环境' });
-  if (core.scanning) activities.push({ kind: 'scan', status: 'RUNNING', label: `仅发现文件，已返回 ${(core.inventory?.files.length ?? 0).toLocaleString('zh-CN')} 个；总量未知` });
+  if (core.indexing) activities.push({ kind: 'scan', status: 'RUNNING', label: '正在建立 Parquet 索引，只读取变化文件的内部信息', completed: core.indexStatus?.indexedCount, total: core.indexStatus?.fileCount });
+  else if (core.scanning) activities.push({ kind: 'scan', status: 'RUNNING', label: `仅发现文件，已返回 ${(core.inventory?.files.length ?? 0).toLocaleString('zh-CN')} 个；总量未知` });
   if (core.submitting && !activities.some((item) => item.kind === 'dependencies')) activities.push({ kind: 'dependencies', status: 'RUNNING', label: '正在准备并提交请求' });
 
   const backtestColumns = [
@@ -148,7 +150,7 @@ function ResearchWorkspace({ settings, onConnected }: { settings: LocalCoreSetti
     {!currentModel ? empty('连接环境后读取模型配置') : <div className="rw-model-layout"><div><ModelDetails model={currentModel} /></div><div className="rw-delivery"><DownloadOutlined /><p>导出制品、策略合同与必要推理上下文，不包含本地数据库、券商密钥或全部历史行情。</p><p className="rw-caption">{currentModel.trained ? '已检测到模型文件，导出时仍由核心校验完整性与研究证据。' : '尚未训练，请先完成研究。'}</p><Button type="primary" icon={<DownloadOutlined />} disabled={disabled} loading={core.submitting} onClick={() => void submit('model-export', { model: currentModel.modelId })}>导出模型包</Button>{lastExport && <Button type="link" onClick={() => showTask(lastExport.runId)}>查看最近导出结果</Button>}<span className="rw-caption">导出不激活模型；上线仍由服务器 Web 导入。</span></div></div>}
   </section>;
 
-  const assetsView = <section className="rw-surface"><div className="rw-section-head"><h2>已有研究资产</h2><Button onClick={() => setTextDetail({ title: '资产发现与复用', text: `当前研究根目录：${core.snapshot?.researchRoot ?? settings.projectDir}\n\n连接、手动刷新及任务结束后只读检查模型制品和历史登记，不自动搬迁数据。数据浏览默认仅列当前目录，进入子目录逐层查看；需要跨目录搜索时手动发现子目录，仅选中文件才读取结构与预览记录。\n\n日历范围仅表示已发现样本日历，不等于行情覆盖或数据质量通过。模型文件齐全也不等于可复用。\n执行研究时默认复用：数据核对范围与合同，模型核对制品、训练区间及比例，回测核对模型指纹、本金、区间与策略配置。不兼容则按现有流程重建；勾选强制重建时不复用。\n历史回测按登记的模型指纹展示，不自动代表同名模型的当前制品。` })}>复用规则</Button></div><PagedTable<ResearchModel> rowKey="modelId" dataSource={models} columns={[
+  const assetsView = <section className="rw-surface"><div className="rw-section-head"><h2>已有研究资产</h2><Button onClick={() => setTextDetail({ title: '资产发现与复用', text: `当前研究根目录：${core.snapshot?.researchRoot ?? settings.projectDir}\n\n连接、手动刷新及任务结束后只读检查模型制品和历史登记，不自动搬迁数据。数据浏览首次连接自动建立本机 Parquet 索引，后续直接载入分类与文件数量；当前目录仍按操作系统实时读取，仅选中文件才读取结构与预览记录。\n\n日历范围仅表示已发现样本日历，不等于行情覆盖或数据质量通过。模型文件齐全也不等于可复用。\n执行研究时默认复用：数据核对范围与合同，模型核对制品、训练区间及比例，回测核对模型指纹、本金、区间与策略配置。不兼容则按现有流程重建；勾选强制重建时不复用。\n历史回测按登记的模型指纹展示，不自动代表同名模型的当前制品。` })}>复用规则</Button></div><PagedTable<ResearchModel> rowKey="modelId" dataSource={models} columns={[
     { title: '模型', dataIndex: 'modelId', ellipsis: true },
     { title: '制品发现', width: 180, render: (_: unknown, item: ResearchModel) => !item.missingFiles.length ? '齐全，待执行校验' : item.trained ? '制品不完整' : '未发现模型' },
     { title: '样本日历', width: 235, render: (_: unknown, item: ResearchModel) => item.preparedRange ? `${item.preparedRange.start} 至 ${item.preparedRange.end}` : '未发现' },
@@ -156,7 +158,7 @@ function ResearchWorkspace({ settings, onConnected }: { settings: LocalCoreSetti
     { title: '详情', width: 80, render: (_: unknown, item: ResearchModel) => <Button type="link" onClick={() => setTextDetail({ title: item.modelId, text: `制品目录：${item.artifactPath}\n模型指纹：${item.artifactHash ?? '未记录'}\n缺少或为空的文件：${item.missingFiles.join('、') || '未发现缺失，完整性与合同仍待执行时校验'}\n\n训练区间：\n${JSON.stringify(item.trainSegments, null, 2)}\n训练比例：${item.trainSplit?.join(' : ') ?? '未记录'}\n\n历史回测请通过底部的历史对比入口查看。` })}>查看</Button> },
   ]} locale={{ emptyText: '连接本地核心后读取已有资产' }} /><p className="rw-caption">仅列当前支持的模型；文件齐全不代表可复用或评估通过。历史数量统计最近 100 条登记。</p></section>;
 
-  const filesView = <ParquetPreview inventory={core.inventory} settings={settings} scanning={core.scanning} browsing={core.browsing} connected={core.environment?.available === true} scanError={core.scanError} onBrowse={core.browseDirectory} onDiscover={core.discoverFiles} onCancel={core.cancelDiscovery} onInspect={core.inspectFile} onPreview={core.previewFile} onSettings={() => setEnvironmentOpen(true)} />;
+  const filesView = <ParquetPreview inventory={core.inventory} settings={settings} indexStatus={core.indexStatus} indexing={core.indexing} browsing={core.browsing} connected={core.environment?.available === true} scanError={core.scanError} onBrowse={core.browseDirectory} onBuildIndex={core.buildParquetIndex} onInspect={core.inspectFile} onPreview={core.previewFile} onSettings={() => setEnvironmentOpen(true)} />;
 
   const dataPlanView = <section className="rw-surface"><LevelChoices value={level} onChange={setLevel} /><div className="rw-data-plan"><div><h2>{DATA_LEVELS[level].name}</h2><p>{DATA_LEVELS[level].input}</p><p>{DATA_LEVELS[level].timing}</p><div className="rw-inline-note">采集层级分别对应原始日线、5 分钟、1 分钟，不会逐级补齐；完整研究按模型组合所需数据。</div></div><div className="rw-data-actions"><Button disabled={disabled} onClick={() => setDataAction('data-collect')}>采集行情</Button><Button disabled={disabled} onClick={() => setDataAction('data-generate')}>更新派生数据</Button><Select aria-label="准备样本的模型" value={dataModel?.modelId} onChange={setModelId} placeholder="选择模型" options={models.filter((item) => item.dataLevel === level).map((item) => ({ value: item.modelId, label: item.modelId }))} /><Button disabled={disabled || !dataModel} onClick={() => setDataAction('model-prepare')}>准备研究样本</Button></div></div></section>;
 
@@ -218,4 +220,4 @@ function ResearchWorkspace({ settings, onConnected }: { settings: LocalCoreSetti
   </div>;
 }
 
-// AI_GENERATE_END---------
+// AI_GENERATE_END----------

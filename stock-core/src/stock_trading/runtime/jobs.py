@@ -1,4 +1,4 @@
-# AI_GENERATE_START--
+# AI_GENERATE_START---
 
 from __future__ import annotations
 
@@ -97,6 +97,33 @@ class JobStore:
                     model_id TEXT NOT NULL, release_root TEXT NOT NULL,
                     artifact_hash TEXT NOT NULL, activated_at TEXT NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS parquet_index_root (
+                    root_path TEXT PRIMARY KEY,
+                    status TEXT NOT NULL CHECK(status IN ('INDEXING', 'READY', 'FAILED')),
+                    scan_token TEXT NOT NULL,
+                    started_at INTEGER,
+                    finished_at INTEGER,
+                    file_count INTEGER NOT NULL DEFAULT 0,
+                    indexed_count INTEGER NOT NULL DEFAULT 0,
+                    error TEXT,
+                    updated_at INTEGER NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS parquet_index_file (
+                    root_path TEXT NOT NULL,
+                    relative_path TEXT NOT NULL,
+                    size INTEGER NOT NULL,
+                    modified INTEGER NOT NULL,
+                    modified_ns TEXT NOT NULL,
+                    row_count INTEGER,
+                    category_key TEXT NOT NULL,
+                    category_label TEXT NOT NULL,
+                    error TEXT,
+                    indexed_at INTEGER NOT NULL,
+                    scan_token TEXT NOT NULL,
+                    PRIMARY KEY (root_path, relative_path)
+                );
+                CREATE INDEX IF NOT EXISTS idx_parquet_index_file_root_category
+                    ON parquet_index_file(root_path, category_key);
             """)
 
     @contextmanager
@@ -214,4 +241,4 @@ class JobStore:
             text = stream.read().decode("utf-8", errors="replace")
         return {"lines": redact(text.splitlines()[-500:])}
 
-# AI_GENERATE_END--
+# AI_GENERATE_END---
