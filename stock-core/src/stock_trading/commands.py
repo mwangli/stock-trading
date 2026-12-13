@@ -1084,10 +1084,7 @@ def system_clean(
 
 
 def main() -> None:
-    if os.getenv("STOCK_CORE_MODE") == "server":
-        from stock_trading.runtime.client import submit_legacy
-        submit_legacy(sys.argv[1:])
-        return
+    os.environ["STOCK_CORE_MODE"] = "local"
     if not sys.argv[1:] or any(value in {"--help", "-h", "--show-completion", "--install-completion"} for value in sys.argv[1:]):
         app()
         return

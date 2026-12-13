@@ -31,6 +31,7 @@ SEQUENCE_CHANNELS = (
 CANDIDATES = (
     "relative_lightgbm", "relative_xgboost", "direction_lightgbm",
     "return_lightgbm", "return_xgboost", "path_lightgbm", "return_gru",
+    "raw_return_lightgbm", "raw_return_ridge",
 )
 BASELINES = CANDIDATES[:5]
 
@@ -133,9 +134,11 @@ class CandidatePredictor:
             probability = self.estimator.predict_proba(inputs)[:, 1]
             logits = np.log(np.clip(probability, 1e-6, 1 - 1e-6) / np.clip(1 - probability, 1e-6, 1 - 1e-6))
             return self.calibrator.predict_proba(logits.reshape(-1, 1))[:, 1]
+        if self.candidate_id == "raw_return_ridge":
+            inputs = inputs.fillna(0.0)
         result = np.asarray(self.estimator.predict(inputs), dtype=float)
         if self.candidate_id == "path_lightgbm":
-            result[inputs.isna().all(axis=1).to_numpy()] = np.nan
+            result[features.loc[:, self.columns].isna().all(axis=1).to_numpy()] = np.nan
         return result
 
 
@@ -144,7 +147,8 @@ def training_target(observations: pd.DataFrame, candidate: str) -> pd.Series:
     if candidate.startswith("relative_"):
         groups = target.groupby(level="datetime")
         return (target - groups.transform("mean")) / groups.transform("std").replace(0, np.nan)
-    target = target.where(observations["entry_feasible"].eq(True))
+    if not candidate.startswith("raw_return_"):
+        target = target.where(observations["entry_feasible"].eq(True))
     if candidate == "direction_lightgbm":
         target = target.gt(0).astype(float).where(target.notna())
     return target
@@ -159,7 +163,12 @@ def fit_candidate(candidate: str, features: pd.DataFrame, observations: pd.DataF
     if train_y.empty or valid_y.empty:
         raise ValueError(f"{candidate} 没有可用训练/早停标签")
     base = resolve_model_spec("L1_daily_XGBoost" if "xgboost" in candidate else "L1_daily_LightGBM")
-    metadata: dict[str, Any] = {"candidateId": candidate, "split": asdict(split), "targetCondition": "all_observed" if candidate.startswith("relative_") else "historical_entry_feasible_at_10000_cash", "label": "raw_sell_window_vwap(D+2)/raw_buy_window_vwap(D+1)-1", "testUniverseFilteredByFutureFacts": False}
+    target_condition = (
+        "all_observed_full_label_no_feasible_filter" if candidate.startswith("raw_return_")
+        else "all_observed" if candidate.startswith("relative_")
+        else "historical_entry_feasible_at_10000_cash"
+    )
+    metadata: dict[str, Any] = {"candidateId": candidate, "split": asdict(split), "targetCondition": target_condition, "label": "raw_sell_window_vwap(D+2)/raw_buy_window_vwap(D+1)-1", "testUniverseFilteredByFutureFacts": False}
     if candidate == "return_gru":
         train_x = date_slice(features.loc[:, SEQUENCE_CHANNELS], features.index.get_level_values("datetime").min(), split.train_end)
         valid_x = date_slice(features.loc[:, SEQUENCE_CHANNELS], calendar[calendar.get_loc(pd.Timestamp(split.train_end)) + 1], split.early_end)
@@ -184,10 +193,24 @@ def fit_candidate(candidate: str, features: pd.DataFrame, observations: pd.DataF
             probability = estimator.predict_proba(features.loc[calibration_y.index, columns])[:, 1]
             logits = np.log(np.clip(probability, 1e-6, 1 - 1e-6) / np.clip(1 - probability, 1e-6, 1 - 1e-6))
             calibrator = LogisticRegression(random_state=20261212, C=1e6).fit(logits.reshape(-1, 1), calibration_y.astype(int))
-            metadata.update({"calibration": "sigmoid_chronological_disjoint_block", "calibrationRows": len(calibration_y)})
+            metadata.update({"calibration": "sigmoid_chronological_disjoint_block", "calibrationRows": len(calibration_y), "algorithm": "LogisticRegression"})
+        elif candidate == "raw_return_lightgbm":
+            import lightgbm as lgb
+            estimator = lgb.LGBMRegressor(
+                objective="huber", alpha=0.01,
+                learning_rate=0.05, num_leaves=31, max_depth=6, n_estimators=300,
+                n_jobs=2, random_state=20261213, verbosity=-1,
+            ).fit(train_x, train_y, eval_set=[(valid_x, valid_y)], callbacks=[lgb.early_stopping(20, verbose=False)])
+            metadata.update({"algorithm": "LightGBM+Huber", "loss": "huber", "huberAlpha": 0.01, "algorithmParameters": {"objective": "huber", "alpha": 0.01, "learning_rate": 0.05, "num_leaves": 31, "max_depth": 6, "n_estimators": 300, "early_stopping_rounds": 20}})
+        elif candidate == "raw_return_ridge":
+            from sklearn.linear_model import Ridge
+            ridged_mask = train_x.notna().all(axis=1)
+            estimator = Ridge(alpha=1.0).fit(train_x.loc[ridged_mask], train_y.loc[ridged_mask])
+            metadata.update({"algorithm": "Ridge", "algorithmParameters": {"alpha": 1.0, "dropnaRows": int((~ridged_mask).sum())}})
         else:
             estimator = _fit_model(base, train_x, train_y, valid_x, valid_y, 1)
-        metadata.update({"trainingRows": len(train_y), "validationRows": len(valid_y), "algorithm": base.algorithm, "algorithmParameters": base.algorithm_parameters})
+            metadata.update({"algorithm": base.algorithm, "algorithmParameters": base.algorithm_parameters})
+        metadata.update({"trainingRows": len(train_y), "validationRows": len(valid_y)})
     metadata["featureNames"] = list(columns)
     metadata["featureCount"] = len(columns)
     return CandidatePredictor(candidate, estimator, tuple(columns), locals().get("calibrator")), metadata
@@ -306,7 +329,7 @@ def run_window(features: pd.DataFrame, observations: pd.DataFrame, calendar: pd.
     write_json(output / "split.json", asdict(split))
     validation_results, frozen, predictions = {}, {}, {}
     gru = None
-    for candidate in ("relative_lightgbm", "relative_xgboost", "direction_lightgbm", "return_lightgbm", "return_xgboost", "return_gru", "path_lightgbm"):
+    for candidate in ("relative_lightgbm", "relative_xgboost", "direction_lightgbm", "return_lightgbm", "return_xgboost", "return_gru", "path_lightgbm", "raw_return_lightgbm", "raw_return_ridge"):
         print(f"TRAIN {output.name} {candidate}", flush=True)
         candidate_dir = output / candidate
         candidate_dir.mkdir()

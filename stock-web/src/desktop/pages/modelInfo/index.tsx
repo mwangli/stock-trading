@@ -94,7 +94,8 @@ const evaluationPercent = (value: number | undefined, item: ModelEvaluation) => 
 const decimal = (value?: number) => value == null ? '-' : value.toFixed(4);
 const money = (value?: number) => 'CNY ' + Number(value ?? 0).toFixed(2);
 const isReadyStatus = (status?: string) => ['READY', 'ACTIVE'].includes(String(status ?? '').toUpperCase());
-const statusColor = (status?: string) => String(status ?? '').toUpperCase() === 'ACTIVE' ? 'green' : isReadyStatus(status) ? 'blue' : 'default';
+const isActiveStatus = (status?: string) => String(status ?? '').toUpperCase() === 'ACTIVE';
+const statusColor = (status?: string) => isActiveStatus(status) ? 'green' : isReadyStatus(status) ? 'blue' : 'default';
 
 const modelIdOf = (model: ModelVersion) => {
   const metrics = parseMetrics(model.metrics_json);
@@ -124,6 +125,7 @@ const ModelInfo: React.FC = () => {
   const [loading, setLoading] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [selectedModel, setSelectedModel] = useState<ModelVersion | null>(null);
+  const [activatingModelId, setActivatingModelId] = useState<string | null>(null);
   usePageHeader('横向比较算法，纵向比较数据等级与固定交易策略');
 
   const loadOverview = useCallback(async () => {
@@ -144,6 +146,23 @@ const ModelInfo: React.FC = () => {
   }, []);
 
   useEffect(() => { void loadOverview(); }, [loadOverview]);
+
+  const activateModel = useCallback(async (modelId: string) => {
+    setActivatingModelId(modelId);
+    setLoadError(null);
+    try {
+      const response = await request.post('/tasks', {
+        action: 'model-activate',
+        parameters: { model: modelId },
+      }) as unknown as ApiResponse<{ modelId: string }>;
+      if (!response?.success) throw new Error(response?.message || '激活失败');
+      await loadOverview();
+    } catch (error) {
+      setLoadError(error instanceof Error ? error.message : '激活请求失败');
+    } finally {
+      setActivatingModelId(null);
+    }
+  }, [loadOverview]);
 
   const versions = overview?.versions ?? [];
   const versionById = useMemo(() => versions.reduce((result, model) => {
@@ -225,7 +244,22 @@ const ModelInfo: React.FC = () => {
             { title: '回测交易数', key: 'closedTrades', width: 105, align: 'right', render: (_value, row) => metricNumber(parseMetrics(backtestById.get(row.model ? modelIdOf(row.model) : row.modelId)?.metrics_json), 'closedTrades', 'closed_trades') ?? '-' },
             { title: '真实毛收益', key: 'grossProfit', width: 135, align: 'right', render: (_value, row) => row.model ? money(row.model.gross_profit) : '-' },
             { title: '更新时间', key: 'createdAt', width: 180, render: (_value, row) => row.model ? formatDateTime(row.model.created_at) : '-' },
-            { title: '操作', key: 'action', width: 80, render: (_value, row) => <a className="model-list-action" onClick={() => row.model && setSelectedModel(row.model)}>详情</a> },
+            { title: '操作', key: 'action', width: 160, render: (_value, row) => {
+              const model = row.model;
+              if (!model) return <span className="model-list-action-disabled">-</span>;
+              const active = isActiveStatus(model.status);
+              if (active) return <><Tag color="green" style={{ marginRight: 8 }}>已激活</Tag><a className="model-list-action" onClick={() => setSelectedModel(model)}>详情</a></>;
+              const ready = isReadyStatus(model.status);
+              const activating = activatingModelId === row.modelId;
+              return <>
+                <a className={ready ? 'model-list-action' : 'model-list-action-disabled'}
+                   onClick={() => ready && !activating && void activateModel(row.modelId)}
+                   aria-disabled={!ready || activating}>
+                  {activating ? '激活中…' : ready ? '激活' : '未就绪'}
+                </a>
+                <a className="model-list-action" style={{ marginLeft: 12 }} onClick={() => setSelectedModel(model)}>详情</a>
+              </>;
+            }},
           ]}
           dataSource={modelRows}
           loading={loading}

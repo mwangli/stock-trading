@@ -62,11 +62,12 @@ class CoreHandler(BaseHTTPRequestHandler):
             if method == "GET" and path.path == "/health":
                 self._send(200, {"status": "UP"})
                 return
-            expected = "Bearer " + self.server.token
-            supplied = self.headers.get("Authorization", "")
-            if not hmac.compare_digest(expected.encode("utf-8"), supplied.encode("utf-8")):
-                self._send(401, {"message": "核心调用认证失败"})
-                return
+            if self.server.token:
+                expected = "Bearer " + self.server.token
+                supplied = self.headers.get("Authorization", "")
+                if not hmac.compare_digest(expected.encode("utf-8"), supplied.encode("utf-8")):
+                    self._send(401, {"message": "核心调用认证失败"})
+                    return
             store = self.server.store
             if method == "GET":
                 try:
@@ -130,8 +131,8 @@ class CoreHandler(BaseHTTPRequestHandler):
 def main() -> None:
     home = load_project_environment()
     token = os.getenv("STOCK_CORE_TOKEN", "")
-    if len(token) < 32:
-        raise ValueError("STOCK_CORE_TOKEN 必须配置为至少 32 个字符的独立调用凭据")
+    if token and len(token) < 32:
+        raise ValueError("STOCK_CORE_TOKEN 配置时须为至少 32 个字符的独立调用凭据")
     server = CoreServer((os.getenv("STOCK_CORE_HOST", "0.0.0.0"), int(os.getenv("STOCK_CORE_PORT", "8765"))), home, token)
     try:
         server.serve_forever()

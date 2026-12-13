@@ -144,6 +144,53 @@ def execute(config: AppConfig, action: str, parameters: dict[str, Any]) -> dict[
     if action == "model-import":
         from stock_trading.runtime.packages import import_package
         return import_package(config, parameters["packageId"])
+    if action == "model-activate":
+        return _activate_local_model(config, selected.model_id)
     raise ValueError("不支持的命令")
+
+
+def _activate_local_model(config: AppConfig, model_id: str) -> dict[str, Any]:
+    """将本地 data/models/trained/{model_id} 直接激活，写入 SQLite runtime_model。"""
+    import hashlib
+    import sqlite3
+    from contextlib import closing
+
+    from stock_trading.research.artifacts import model_artifacts_valid, validate_model_artifacts
+    from stock_trading.research.config import resolve_model_spec
+    from stock_trading.runtime.jobs import now
+
+    spec = resolve_model_spec(model_id)
+    model_dir = config.model_dir / spec.model_id
+    if not model_dir.is_dir():
+        raise ValueError(f"本地模型目录不存在：{model_dir}")
+    validate_model_artifacts(model_dir, spec)
+
+    artifact_path = model_dir / "model.pkl"
+    artifact_hash = hashlib.sha256(artifact_path.read_bytes()).hexdigest()
+
+    runtime_dir = config.state_db_path.parents[1]  # data/
+    runtime_root = str(runtime_dir.resolve())
+    activated_at = now()
+
+    with closing(sqlite3.connect(config.state_db_path)) as connection:
+        connection.execute(
+            """INSERT INTO runtime_model(singleton, model_id, release_root, artifact_hash, activated_at)
+               VALUES(1,?,?,?,?)
+               ON CONFLICT(singleton) DO UPDATE SET
+                   model_id=excluded.model_id,
+                   release_root=excluded.release_root,
+                   artifact_hash=excluded.artifact_hash,
+                   activated_at=excluded.activated_at""",
+            (spec.model_id, runtime_root, artifact_hash, activated_at),
+        )
+        connection.commit()
+
+    return {
+        "modelId": spec.model_id,
+        "activatedAt": activated_at,
+        "artifactHash": artifact_hash,
+        "modelDir": str(model_dir),
+        "releaseRoot": runtime_root,
+    }
 
 # AI_GENERATE_END----

@@ -155,10 +155,18 @@ class AppConfig:
                     if active:
                         active_model_id, release_path, active_model_artifact_hash = active
                         release_root = Path(release_path).resolve()
-                        if not release_root.is_relative_to((runtime_dir / "releases").resolve()):
-                            raise ValueError("激活模型目录必须位于运行数据 releases 内")
-                        model_dir = release_root / "models/trained"
-                        prepared_dir = release_root / "models/prepared"
+                        runtime_root = runtime_dir.resolve()
+                        releases_root = (runtime_dir / "releases").resolve()
+                        if release_root == runtime_root:
+                            # 本地激活路径：使用默认 data/models/trained 与 prepared
+                            model_dir = runtime_dir / "models" / "trained"
+                            prepared_dir = runtime_dir / "models" / "prepared"
+                        elif release_root.is_relative_to(releases_root):
+                            # 模型包导入路径：使用 releases 下的子目录
+                            model_dir = release_root / "models/trained"
+                            prepared_dir = release_root / "models/prepared"
+                        else:
+                            raise ValueError("激活模型目录必须位于运行数据根目录或 releases 内")
         baostock_proxy = _optional_env("BAOSTOCK_PROXY")
         broker_token = _optional_env("ZXBROKER_TOKEN")
         return cls(
@@ -270,7 +278,7 @@ class AppConfig:
 
 
 def load_project_environment() -> Path:
-    source_project_dir = Path(__file__).resolve().parents[4]
+    source_project_dir = Path(__file__).resolve().parents[3]
     configured_home = os.getenv("STOCK_TRADING_HOME")
     project_dir = (
         Path(configured_home).expanduser().resolve() if configured_home

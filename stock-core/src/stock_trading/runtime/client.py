@@ -27,14 +27,14 @@ def submit_legacy(arguments: list[str]) -> None:
     values = vars(parser.parse_args(arguments))
     action = values.pop("action")
     token = os.getenv("STOCK_CORE_TOKEN", "")
-    if not token:
-        parser.error("缺少 STOCK_CORE_TOKEN")
     payload = {"requestId": str(uuid4()), "action": action,
                "parameters": {key: value for key, value in values.items() if value is not None},
                "source": "CRON", "requestedBy": "scheduler"}
+    headers = {"Content-Type": "application/json"}
+    if token:
+        headers["Authorization"] = "Bearer " + token
     request = Request("http://127.0.0.1:" + os.getenv("STOCK_CORE_PORT", "8765") + "/internal/command/submit",
-                      data=json.dumps(payload).encode("utf-8"), method="POST",
-                      headers={"Authorization": "Bearer " + token, "Content-Type": "application/json"})
+                      data=json.dumps(payload).encode("utf-8"), method="POST", headers=headers)
     try:
         with urlopen(request, timeout=15) as response:
             print(response.read().decode("utf-8"))

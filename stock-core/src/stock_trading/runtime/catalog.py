@@ -20,6 +20,7 @@ _COMMON = [
     {"action": "data-generate", "label": "更新派生数据", "parameters": [_DATE, _LEVEL]},
     {"action": "model-prepare", "label": "准备模型数据", "parameters": [_DATE, _MODEL, _FORCE]},
     {"action": "model-rank", "label": "生成完整排名", "parameters": [_DATE, _MODEL]},
+    {"action": "model-activate", "label": "激活本地模型", "parameters": [_MODEL]},
 ]
 _SERVER = [
     {"action": "trade-buy", "label": "执行当天买入", "parameters": []},
