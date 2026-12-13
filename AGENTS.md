@@ -113,6 +113,26 @@ stock-trading4/
 - 收盘后由 `stock after-close` 串行执行数据采集、派生、准备和排名；`stock order-review` 依次同步券商事实与评价已实现收益。线上入口统一提交到 Python 执行器，重训请求留给本地研究处理。
 - 操作系统只负责按时调用命令，券商负责交易时间、资金、权限及订单合法性的最终判断。
 
+## CI/CD 自动部署
+
+- 项目通过 GitHub Actions 统一构建和部署，工作流定义在 `.github/workflows/ci-cd.yml`。
+- `push master` 自动触发完整链路：Python wheel + Java jar + Web dist 构建 → ACR 镜像 push → 生产服务器 docker compose 滚动重启。
+- PR 合入前也跑相同语法/构建检查，但不推送镜像也不影响生产；真正部署只发生在 `refs/heads/master` 上。
+- 也可在 GitHub Actions 页面手动 Run workflow，勾选 `deploy=true` 触发，可指定仅构建单个模块。
+- 部署环境凭据通过 GitHub `environment: production` 管理（`ACR_REGISTRY`、`ACR_USERNAME`、`ACR_PASSWORD`、`SERVER_HOST`、`SERVER_USER`、`SERVER_PASSWORD`、`SERVER_PORT`、`SERVER_FINGERPRINT`）。
+- 服务器侧部署流程由 `.github/script/deploy-images.sh` 驱动：备份 `.env` 和 SQLite → docker login ACR → 替换镜像 tag → `docker compose up -d --no-build --no-deps --wait` → 安装/更新 cron。
+- **禁止**在服务器上直接 `git pull` 或手动 `docker compose build`，代码仓库不在服务器上保留；所有变更必须通过 GitHub Actions 进入生产。
+- 紧急恢复：`/root/stock-trading/releases/<prev_sha>/previous/` 保留上一次的 `.env`、`docker-compose.yml` 和 `trading.db` 备份，可直接 `cp` 回退并 `docker compose up -d`。
+- 部署后容器仍从服务器挂载的 `.env` 读取运行参数（含券商凭据、激活模型等），镜像只带可执行文件，不含敏感信息。
+
+## 模型激活流程
+
+- 默认激活模型通过 `.env` 的 `STOCK_TRADING_ACTIVE_MODEL` 指定，兜底 `L1_daily_LightGBM`。
+- 本地/线上均可直接在命令中心执行 `model-activate`（参数 `model=<模型ID>`），校验制品后写入 SQLite `runtime_model`，立即生效，无需导出/导入模型包。
+- 本地制品路径：`data/models/trained/<模型ID>/`，必须包含 `model.pkl` + `metrics.json` + `test_predictions.parquet` 且通过 `validate_model_artifacts` 校验。
+- 模型信息页会从 `runtime_model` 关联识别 ACTIVE 状态并置顶，READY 状态模型可一键激活。
+- 只有当 `runtime_model` 表为空或 `release_root` 与 `data/` 一致时才走本地制品路径；模型包导入路径（`data/releases/<hash>/`）仍支持，两者互斥。
+
 ## 说明与验证
 
 - 根 `README.md` 维护项目总览与快速入口；`documents/` 是文档工作台的分类文档源，维护架构、业务、代码、运维与历史研究。迁移与构建必须同时保留文档目录、前端加载和后端索引；历史结果明确标注证据日期及适用合同，不作为现行验证结论。
