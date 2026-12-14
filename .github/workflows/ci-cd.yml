@@ -106,7 +106,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        module: ${{ fromJSON(inputs.modules == 'all' && '["stock-web","stock-server","stock-core"]' || format('["{0}"]', inputs.modules)) }}
+        module: ${{ github.event_name == 'workflow_dispatch' && (inputs.modules == 'all' && fromJSON('["stock-web","stock-server","stock-core"]') || fromJSON(format('["{0}"]', inputs.modules))) || fromJSON('["stock-web","stock-server","stock-core"]') }}
     steps:
       - uses: actions/checkout@v7
       - uses: docker/setup-buildx-action@v4
@@ -165,7 +165,7 @@ jobs:
         uses: appleboy/ssh-action@v1.2.5
         env:
           RELEASE_SHA: ${{ github.sha }}
-          MODULES: ${{ inputs.modules }}
+          MODULES: ${{ github.event_name == 'workflow_dispatch' && inputs.modules || 'all' }}
           RELEASE_WEB_IMAGE: ${{ format('{0}/{1}/{2}:{3}', vars.ACR_REGISTRY, vars.ACR_NAMESPACE, vars.FRONTEND_IMAGE_NAME, github.sha) }}
           RELEASE_SERVER_IMAGE: ${{ format('{0}/{1}/{2}:{3}', vars.ACR_REGISTRY, vars.ACR_NAMESPACE, vars.BACKEND_IMAGE_NAME, github.sha) }}
           RELEASE_CORE_IMAGE: ${{ format('{0}/{1}/stock-core:{2}', vars.ACR_REGISTRY, vars.ACR_NAMESPACE, github.sha) }}
