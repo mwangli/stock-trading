@@ -7,7 +7,6 @@ import { usePlatform } from './app/usePlatform';
 
 const DesktopApp = lazy(() => import('./desktop/DesktopApp'));
 const MobileApp = lazy(() => import('./mobile/MobileApp'));
-const DesktopResearchApp = lazy(() => import('./research/DesktopResearchApp'));
 
 const PageFallback = (
   <div className="flex min-h-[200px] items-center justify-center">
@@ -28,9 +27,7 @@ function WebApp() {
 }
 
 function App() {
-  return import.meta.env.VITE_APP_MODE === 'desktop'
-    ? <Suspense fallback={PageFallback}><DesktopResearchApp /></Suspense>
-    : <WebApp />;
+  return <WebApp />;
 }
 
 export default App;

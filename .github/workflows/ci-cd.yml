@@ -77,24 +77,6 @@ jobs:
           name: stock-web-${{ github.sha }}
           path: stock-web/dist
 
-  desktop:
-    runs-on: windows-latest
-    steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-node@v6
-        with:
-          node-version-file: .nvmrc
-          cache: npm
-          cache-dependency-path: stock-web/package-lock.json
-      - run: npm ci
-        working-directory: stock-web
-      - run: npm run build:desktop
-        working-directory: stock-web
-      - name: Prepare desktop core resources
-        run: node stock-desktop/scripts/prepare-core.mjs
-      - name: Check desktop shell
-        run: cargo check --manifest-path stock-desktop/src-tauri/Cargo.toml
-
   images:
     if: |
       github.ref == 'refs/heads/master' && (

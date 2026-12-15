@@ -9,15 +9,12 @@
   "scripts": {
     "check:platform-boundaries": "node scripts/check-platform-boundaries.mjs",
     "dev": "vite",
-    "dev:desktop": "vite --mode desktop --host 127.0.0.1 --port 1420 --strictPort",
     "build": "tsc -b && vite build",
-    "build:desktop": "tsc -b && vite build --mode desktop",
     "lint": "eslint .",
     "preview": "vite preview"
   },
   "dependencies": {
     "@ant-design/icons": "^6.1.0",
-    "@tauri-apps/api": "^2.13.0",
     "antd": "^6.3.1",
     "axios": "^1.20.0",
     "clsx": "^2.1.1",

@@ -6,11 +6,9 @@ import react from '@vitejs/plugin-react'
 
 const repositoryRoot = fileURLToPath(new URL('..', import.meta.url))
 
-export default defineConfig(({ mode }) => {
-  const desktop = mode === 'desktop' || process.env.VITE_APP_MODE === 'desktop'
+export default defineConfig(() => {
   return {
-    base: desktop ? './' : '/',
-    define: { 'import.meta.env.VITE_APP_MODE': JSON.stringify(desktop ? 'desktop' : 'web') },
+    base: '/',
     plugins: [react()],
     resolve: {
       alias: {
@@ -20,7 +18,7 @@ export default defineConfig(({ mode }) => {
       },
     },
     build: {
-      outDir: desktop ? 'dist-desktop' : 'dist',
+      outDir: 'dist',
       rollupOptions: {
         output: {
           manualChunks: {

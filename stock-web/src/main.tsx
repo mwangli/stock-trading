@@ -10,7 +10,7 @@ import { AuthProvider } from './auth/AuthContext.tsx'
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
     <AppThemeProvider>
-      {import.meta.env.VITE_APP_MODE === 'desktop' ? <App /> : <AuthProvider><App /></AuthProvider>}
+      <AuthProvider><App /></AuthProvider>
     </AppThemeProvider>
   </StrictMode>,
 )

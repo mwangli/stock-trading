@@ -1,4 +1,4 @@
-# AI_GENERATE_START-----
+# AI_GENERATE_START------
 
 from __future__ import annotations
 
@@ -134,7 +134,7 @@ def main() -> None:
                 request = json.loads(content)
                 if not isinstance(request, dict):
                     raise ValueError("任务请求必须是对象")
-                request["source"] = "DESKTOP" if args.environment == "local" else "CLI"
+                request["source"] = "CLI"
                 request["requestedBy"] = "local" if args.environment == "local" else "scheduler"
                 result = store.submit(request, args.environment)
             elif args.verb == "list":
@@ -156,4 +156,4 @@ def main() -> None:
 if __name__ == "__main__":
     main()
 
-# AI_GENERATE_END-----
+# AI_GENERATE_END------
