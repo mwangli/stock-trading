@@ -1,4 +1,4 @@
-# AI_GENERATE_START-------------------- ------------------------------------------------------------------------------
+# AI_GENERATE_START-------------------- --------------------------------------------------------------------------------
 
 from __future__ import annotations
 
@@ -268,19 +268,26 @@ class StateStore(SQLiteStateDatabase):
             ).fetchone()
         return _research_row(row) if row else None
 
-    def list_model_research(self, limit: int = 50) -> list[dict[str, Any]]:
+    def list_model_research(
+        self, limit: int = 50, keyword: str | None = None, offset: int = 0
+    ) -> list[dict[str, Any]]:
         """列出最近研究及聚合指标。"""
         self.initialize()
         with self._connect() as connection:
             rows = connection.execute(
                 """
-                SELECT r.*, COUNT(x.segment_id) AS result_count
+                SELECT r.*, COUNT(x.segment_id) AS result_count, COUNT(*) OVER () AS total_count
                 FROM model_research r
                 LEFT JOIN model_research_result x ON x.research_id = r.research_id
+                WHERE ? IS NULL OR instr(lower(
+                    r.topic || ' ' || coalesce(r.hypothesis, '') || ' ' ||
+                    coalesce(r.changed_variable, '') || ' ' || coalesce(r.conclusion, '') || ' ' ||
+                    coalesce(r.model_id, '') || ' ' || r.config_json || ' ' || r.summary_json
+                ), lower(?)) > 0
                 GROUP BY r.research_id
-                ORDER BY r.created_at DESC LIMIT ?
+                ORDER BY r.created_at DESC, r.research_id DESC LIMIT ? OFFSET ?
                 """,
-                (limit,),
+                (keyword, keyword, limit, offset),
             ).fetchall()
         return [_research_row(row) for row in rows]
 
@@ -1869,4 +1876,4 @@ def _research_result_row(row: sqlite3.Row) -> dict[str, Any]:
     return payload
 
 
-# AI_GENERATE_END-------------------- ------------------------------------------------------------------------------
+# AI_GENERATE_END-------------------- --------------------------------------------------------------------------------

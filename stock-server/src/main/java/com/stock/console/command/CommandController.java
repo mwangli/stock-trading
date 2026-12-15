@@ -64,6 +64,24 @@ public class CommandController {
         return core.logs(runId);
     }
 
+    @GetMapping("/research/list")
+    public ResponseEntity<ApiResponse<JsonNode>> researchList(
+            @RequestParam(defaultValue = "") String keyword,
+            @RequestParam(defaultValue = "50") int limit,
+            @RequestParam(defaultValue = "0") int offset) {
+        return core.researchList(keyword, limit, offset);
+    }
+
+    @GetMapping("/research/{researchId}")
+    public ResponseEntity<ApiResponse<JsonNode>> researchDetail(@PathVariable String researchId) {
+        return core.researchDetail(researchId);
+    }
+
+    @PostMapping(value = "/research/import", consumes = "application/json")
+    public ResponseEntity<ApiResponse<JsonNode>> importResearch(@RequestBody JsonNode request) {
+        return core.importResearch(request);
+    }
+
     @PostMapping(value = "/modelPackage/upload", consumes = "multipart/form-data")
     public ResponseEntity<ApiResponse<JsonNode>> upload(@RequestParam("file") MultipartFile file) {
         return core.upload(file);

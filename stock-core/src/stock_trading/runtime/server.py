@@ -1,4 +1,4 @@
-# AI_GENERATE_START-
+# AI_GENERATE_START--
 
 from __future__ import annotations
 
@@ -8,10 +8,11 @@ import os
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, unquote, urlsplit
 from zipfile import BadZipFile
 
-from stock_trading.config import load_project_environment
+from stock_trading.config import AppConfig, load_project_environment
+from stock_trading.research.registry import ResearchConflict, import_shared_research, list_model_research, show_model_research
 from stock_trading.runtime.catalog import catalog
 from stock_trading.runtime.jobs import BusyError, JobStore, redact
 from stock_trading.runtime.packages import MAX_PACKAGE_BYTES, receive_package
@@ -68,6 +69,9 @@ class CoreHandler(BaseHTTPRequestHandler):
                 if not hmac.compare_digest(expected.encode("utf-8"), supplied.encode("utf-8")):
                     self._send(401, {"message": "核心调用认证失败"})
                     return
+            if path.path.startswith("/internal/research/") and not self.server.token:
+                self._send(401, {"message": "研究接口必须配置核心调用凭据"})
+                return
             store = self.server.store
             if method == "GET":
                 try:
@@ -76,6 +80,25 @@ class CoreHandler(BaseHTTPRequestHandler):
                     pass
                 if path.path == "/internal/command/catalog":
                     result = catalog("server")
+                elif path.path == "/internal/research/list":
+                    params = parse_qs(path.query)
+                    limit = int(params.get("limit", ["50"])[0])
+                    offset = int(params.get("offset", ["0"])[0])
+                    keyword = params.get("keyword", [""])[0].strip()
+                    if not 1 <= limit <= 200 or offset < 0 or len(keyword) > 256:
+                        raise ValueError("研究查询参数无效")
+                    config = AppConfig.from_env(project_dir=self.server.home)
+                    if not config.state_db_path.is_file():
+                        raise OSError("研究数据库不可用")
+                    result = list_model_research(config, limit=limit, keyword=keyword or None, offset=offset)
+                elif path.path.startswith("/internal/research/"):
+                    research_id = unquote(path.path.removeprefix("/internal/research/"))
+                    if not research_id or "/" in research_id:
+                        raise ValueError("研究记录 ID 无效")
+                    config = AppConfig.from_env(project_dir=self.server.home)
+                    if not config.state_db_path.is_file():
+                        raise OSError("研究数据库不可用")
+                    result = show_model_research(config, research_id)
                 elif path.path == "/internal/commandRun/list":
                     result = store.list(int(parse_qs(path.query).get("limit", ["50"])[0]))
                 elif path.path.startswith("/internal/commandRun/byRequestId/"):
@@ -103,7 +126,7 @@ class CoreHandler(BaseHTTPRequestHandler):
                     return
                 self._send(201, receive_package(self.server.home, self.rfile, length))
                 return
-            if path.path != "/internal/command/submit":
+            if path.path not in {"/internal/command/submit", "/internal/research/import"}:
                 raise KeyError("接口不存在")
             if not 0 < length <= 1_048_576:
                 raise ValueError("任务请求大小无效")
@@ -113,10 +136,18 @@ class CoreHandler(BaseHTTPRequestHandler):
             request = json.loads(content)
             if not isinstance(request, dict):
                 raise ValueError("任务请求必须是对象")
+            if path.path == "/internal/research/import":
+                if not self.server.token:
+                    raise ValueError("研究导入必须配置核心调用凭据")
+                if set(request) != {"records"}:
+                    raise ValueError("研究导入请求无效")
+                config = AppConfig.from_env(project_dir=self.server.home)
+                self._send(200, import_shared_research(config, request["records"]))
+                return
             if request.get("source") not in {"WEB", "CRON", "CLI"}:
                 request["source"] = "WEB"
             self._send(202, store.submit(request, "server"))
-        except BusyError as error:
+        except (BusyError, ResearchConflict) as error:
             self._send(409, {"message": str(error)})
         except KeyError:
             self._send(404, {"message": "任务、模型包或接口不存在"})
@@ -143,4 +174,4 @@ def main() -> None:
 if __name__ == "__main__":
     main()
 
-# AI_GENERATE_END-
+# AI_GENERATE_END--

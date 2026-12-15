@@ -12,21 +12,19 @@ source_paths:
   - master@stock-core/src/stock_trading
   - master@stock-server/src/main/java/com/stock/console
   - master@stock-web/src/desktop/pages/documentation
-  - master@stock-desktop/src-tauri/src/main.rs
 ---
 
 # 股票交易项目文档中心
 
-本工作台解释当前代码、研究合同、运行边界和设计演进。统一事实来源为 `master` 上的四模块代码，不再把旧 `stock-trading` / `stock-web` 双分支当作现行部署结构。
+本工作台解释当前代码、研究合同、运行边界和设计演进。统一事实来源为 `master` 上的三模块代码，不再把旧 `stock-trading` / `stock-web` 双分支当作现行部署结构。
 
-## 四模块与单一权威
+## 三模块与单一权威
 
 | 模块 | 职责 | 不负责 |
 |---|---|---|
 | `stock-core` | BaoStock、Parquet、Qlib、研究、完整排名、Python 交易、SQLite 与执行器 | Java 交易或第二套状态库 |
 | `stock-server` | 登录认证、只读查询、受限业务命令与模型包上传 | 训练、回测、直接写 SQLite 或自行制定交易规则 |
-| `stock-web` | PC/移动查询、操作台、共享研究界面、文档工作台 | 券商协议和交易状态写入 |
-| `stock-desktop` | Tauri 本地研究薄壳、Python 进程调用 | 本地 Java、HTTP 服务或生产 SQLite 上传 |
+| `stock-web` | PC/移动查询、操作台、文档工作台 | 券商协议和交易状态写入 |
 
 数据链为 BaoStock → 原始 Parquet → 派生数据 → Qlib / Alpha158 → 研究训练 / 完整排名 → 确定性订单 → 券商成交事实 → FIFO 已实现收益与复盘。
 

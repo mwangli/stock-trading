@@ -11,12 +11,12 @@ source_paths:
   - master@stock-web/src/App.tsx
   - master@stock-web/src/desktop
   - master@stock-web/src/mobile
-  - master@stock-web/src/research
-  - master@stock-desktop/src-tauri/src/main.rs
   - master@stock-web/scripts/check-platform-boundaries.mjs
 ---
 
 # ADR：PC 与移动端完全隔离
+
+> 历史说明：PC 与移动 Web 的隔离仍适用；本文涉及 Tauri 桌面研究应用的部分已被移除，不再是当前实现。
 
 ## 问题与原决策
 

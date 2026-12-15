@@ -34,7 +34,7 @@ uv pip install --python .venv/Scripts/python.exe -e ./stock-core
 
 Linux 使用 `.venv/bin/python` 和 `.venv/bin/stock`。依赖事实源为 `stock-core/pyproject.toml`，生产 Python 镜像按 `stock-core/uv.lock` 安装。
 
-桌面通过 `stock-desktop` Tauri 调用同一核心；Python 自动发现和按能力安装依赖不等于已经执行研究任务。先核对运行根和 Parquet 文件实际预览，再选择模型、明确日期范围和切分。训练、回测会消耗资源，不能作为安装或发布健康检查。
+本地通过 Python CLI 运行研究；先核对运行根和数据范围，再明确研究合同与切分。训练、回测会消耗资源，不能作为安装或发布健康检查。
 
 ## 2. 运行目录与凭据
 

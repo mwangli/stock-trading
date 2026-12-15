@@ -15,7 +15,6 @@ source_paths:
   - master@.github/config/stock-trading.cron
   - master@.github/script/scheduler.sh
   - master@.github/workflows/ci-cd.yml
-  - master@stock-desktop/src-tauri/src/main.rs
 ---
 
 # 运行架构与组件边界
@@ -44,7 +43,7 @@ Web 登录使用 Session，写请求校验 CSRF；登录还检查同源来源。
 | `stock-core-task` | 目录查询、任务提交/查询/日志，以及本地研究文件读取的结构化进程入口 |
 | `stock-core-serve` | 服务器固定业务命令内网 HTTP 适配器 |
 
-服务器设置 `STOCK_CORE_MODE=server` 时，`stock` 将任务提交到执行器；本地研究则通过同一个核心的 local 能力运行。HTTP、Web 与 Tauri 不提供任意 Shell 接口，命令和参数以 `runtime/catalog.py` 为准。
+服务器设置 `STOCK_CORE_MODE=server` 时，`stock` 将任务提交到执行器；本地研究则通过同一个核心的 local 能力运行。HTTP 与 Web 不提供任意 Shell 接口，命令和参数以 `runtime/catalog.py` 为准。
 
 一次提交包含稳定的 `requestId`、固定 `action` 和结构化 `parameters`。提交后得到 `runId`，随后读取任务详情与脱敏日志。超时或通信不确定时先按原 `requestId` 查询，不能立即生成新请求重放交易。
 
@@ -72,11 +71,9 @@ Web 登录使用 Session，写请求校验 CSRF；登录还检查同源来源。
 
 脚本在 `stock-core` 容器内调用命令；交易日、窗口及业务合法性仍由 Python 与券商判断，周一至周五的 Cron 表不等于交易日日历。服务器目录不提供 `model-train`、`model-backtests`、`model-stability` 或完整 `model-research` 训练任务。
 
-## Windows 本地研究
+## 本地研究
 
-Tauri 加载 `stock-web/src/research/` 研究界面，通过受限 Rust command 调用 Python 子进程，使用 JSON stdin/stdout 查询目录、提交任务和读取结果；不启动 Java 或本地 HTTP 服务。
-
-桌面端发现可用 Python，按能力检查或准备依赖，并展示环境与任务进度。普通浏览器没有 Tauri bridge，不能执行本机 Python。浏览器能显示研究界面不等于已验证本地进程、依赖安装或文件预览。
+本地通过 Python CLI 或结构化进程入口运行研究。研究需要明确授权并核对 Python 环境、运行根、数据范围和结果；普通浏览器不能直接执行本机 Python。
 
 研究数据目录独立于线上 `STOCK_TRADING_HOME`。本地导出选定模型包，服务器 Web 上传后由固定 `model-import` 命令校验并激活；这不是远程训练，也不上传本地 `trading.db`。
 

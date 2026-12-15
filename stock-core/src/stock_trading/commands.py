@@ -1,4 +1,4 @@
-# AI_GENERATE_START----------------------- ----------
+# AI_GENERATE_START----------------------- -------------
 
 from __future__ import annotations
 
@@ -403,6 +403,9 @@ def stability_command(force: bool = False, model_id: str | None = None) -> None:
 def research_command(
     *,
     config_path: str | None = None,
+    archive_path: str | None = None,
+    history_export: str | None = None,
+    search: str | None = None,
     list_runs: bool = False,
     show_id: str | None = None,
     compare_ids: str | None = None,
@@ -411,6 +414,7 @@ def research_command(
     limit: int = 50,
 ) -> None:
     from stock_trading.research.registry import (
+        archive_model_research,
         compare_model_research,
         import_research_history,
         list_model_research,
@@ -421,6 +425,9 @@ def research_command(
     action_count = sum(
         (
             config_path is not None,
+            archive_path is not None,
+            history_export is not None,
+            search is not None,
             list_runs,
             show_id is not None,
             compare_ids is not None,
@@ -429,12 +436,22 @@ def research_command(
     )
     if action_count != 1:
         raise CliParameterError(
-            "--config、--list、--show、--compare、--import-history 必须且只能选择一个"
+            "--config、--archive、--history-export、--search、--list、--show、--compare、--import-history 必须且只能选择一个"
         )
+
+    if search is not None and not search.strip():
+        raise CliParameterError("研究检索关键词不能为空")
 
     def run(config: AppConfig) -> dict[str, object]:
         if config_path is not None:
             return run_model_research(config, Path(config_path), force=force)
+        if archive_path is not None:
+            return archive_model_research(config, Path(archive_path))
+        if history_export is not None:
+            from stock_trading.research.history_archive import export_history_archives
+            return export_history_archives(config, Path(history_export))
+        if search is not None:
+            return list_model_research(config, limit=limit, keyword=search.strip())
         if list_runs:
             return list_model_research(config, limit=limit)
         if show_id is not None:
@@ -450,6 +467,9 @@ def research_command(
         "model-research",
         {
             "config": config_path,
+            "archive": archive_path,
+            "historyExport": history_export,
+            "search": search is not None,
             "list": list_runs,
             "show": show_id,
             "compare": compare_ids,
@@ -954,6 +974,13 @@ def model_research(
     config_path: str | None = typer.Option(
         None, "--config", help="执行一份模型研究 JSON 配置。"
     ),
+    archive_path: str | None = typer.Option(
+        None, "--archive", help="登记已完成或中断研究的 JSON 档案，不执行训练。"
+    ),
+    history_export: str | None = typer.Option(
+        None, "--history-export", help="只读盘点历史研究并生成不覆盖的元数据文件。"
+    ),
+    search: str | None = typer.Option(None, "--search", help="按关键词检索研究档案。"),
     list_runs: bool = typer.Option(False, "--list", help="列出最近研究记录。"),
     show_id: str | None = typer.Option(None, "--show", help="查看研究详情。"),
     compare_ids: str | None = typer.Option(
@@ -968,6 +995,9 @@ def model_research(
     """统一执行、登记、查询和比较模型研究。"""
     research_command(
         config_path=config_path,
+        archive_path=archive_path,
+        history_export=history_export,
+        search=search,
         list_runs=list_runs,
         show_id=show_id,
         compare_ids=compare_ids,
@@ -975,6 +1005,40 @@ def model_research(
         force=force,
         limit=limit,
     )
+
+
+@app.command("model-direction-study")
+def model_direction_study(
+    output: Path = typer.Option(..., "--output", help="新的方向研究制品目录，禁止覆盖。"),
+    start: str = typer.Option(..., "--start", help="信号开始日期 YYYY-MM-DD。"),
+    end: str = typer.Option(..., "--end", help="信号结束日期 YYYY-MM-DD。"),
+    prepared_dir: Path = typer.Option(Path("data/models/prepared/L1_daily"), "--prepared-dir"),
+    market_dir: Path = typer.Option(Path("data/market"), "--market-dir"),
+) -> None:
+    """独立训练和评价下一交易日方向概率，不激活模型。"""
+    from stock_trading.research.direction_study import run_direction_study
+
+    run_direction_study(
+        prepared_dir.resolve(), market_dir.resolve(), output.resolve(),
+        date.fromisoformat(start), date.fromisoformat(end),
+    )
+    echo(json.dumps({"artifactPath": str(output.resolve())}, ensure_ascii=False))
+
+
+@app.command("model-direction-predict")
+def model_direction_predict(
+    model_dir: Path = typer.Option(..., "--model-dir", help="方向研究模型目录。"),
+    output: Path = typer.Option(..., "--output", help="新的预测 Parquet 文件，禁止覆盖。"),
+    signal_date: str = typer.Option(..., "--date", help="收盘信号日期 YYYY-MM-DD。"),
+    prepared_dir: Path = typer.Option(Path("data/models/prepared/L1_daily"), "--prepared-dir"),
+) -> None:
+    """使用已冻结的研究模型生成指定日期的方向概率。"""
+    from stock_trading.research.direction_study import predict_direction
+
+    predict_direction(
+        prepared_dir.resolve(), model_dir.resolve(), output.resolve(), date.fromisoformat(signal_date),
+    )
+    echo(json.dumps({"artifactPath": str(output.resolve())}, ensure_ascii=False))
 
 
 @app.command("model-candidates")
@@ -1097,4 +1161,4 @@ def main() -> None:
         raise SystemExit(1) from None
 
 
-# AI_GENERATE_END----------------------- ----------
+# AI_GENERATE_END----------------------- -------------

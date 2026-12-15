@@ -1,6 +1,6 @@
 <!-- AI_GENERATE_START------------------------------------------------------------------------------------------------ -->
 
-# AGENTS.md - 四模块 T+1 研究与交易项目规范
+# AGENTS.md - 三模块 T+1 研究与交易项目规范
 
 ##
 优先使用 cmd.exe 不使用 powershell
@@ -37,7 +37,7 @@ BaoStock 数据 → Parquet/Qlib → Alpha158 + LightGBM
 
 首要原则：
 
-1. 最少组件、单一权威路径：`stock-core` 是唯一 Python 业务核心；`stock-server` 只负责认证、查询与受限命令调用；`stock-web` 提供操作和可视化；`stock-desktop` 复用 Web 研究界面并调用本地 Python，不恢复 Java 交易引擎、Quartz、MySQL 或 MongoDB 双轨。
+1. 最少组件、单一权威路径：`stock-core` 是唯一 Python 业务核心；`stock-server` 只负责认证、查询与受限命令调用；`stock-web` 提供操作和可视化；不恢复 Java 交易引擎、Quartz、MySQL 或 MongoDB 双轨。
 2. 模型输出只负责候选排名，确定性 Python 逻辑根据资金、持仓、T+1 和价格范围生成订单。
 3. 券商判断订单是否接受；本地不设置真实交易开关、人工准入或重复风控门禁，为每次实时委托尝试生成独立 `clientOrderId`，防止同一尝试重复提交并完整记录券商结果。
 4. 账号、密码、Token、股东账号和签名参数统一放在项目根目录的 `*.env` 中；Windows 使用源码根目录，Linux 使用 `$HOME/stock-trading`。密钥不写日志、文档、SQLite 或版本库。
@@ -57,7 +57,6 @@ stock-trading4/
 │       └── runtime/        # 固定命令、任务与内网适配
 ├── stock-server/            # Java 认证、只读查询和任务调用
 ├── stock-web/               # 共享 React 界面
-├── stock-desktop/           # Windows Tauri 研究薄壳
 ├── docker-compose.yml       # 仅部署 Web、Java、Python 三个容器
 ├── data/                 # 本地数据、Qlib、模型制品和 SQLite，不提交
 ├── .tmp/                 # 临时验证文件，不提交
@@ -70,10 +69,11 @@ stock-trading4/
 - 使用类型标注、`dataclass`、`Decimal`、`date/datetime` 和结构化 DTO；资金、价格、数量不得用无约束字符串表达。
 - `market` 负责外部行情和不可变原始事实；`research` 负责研究制品；`broker` 只负责已验证协议；`state` 负责持久化；`trading` 负责编排和安全边界。
 - 不增加消息队列、数据库服务、工作流引擎或独立模型服务；跨容器调用仅使用 Python 固定业务命令内网接口，禁止任意 Shell、Docker socket 和 Java 重写业务规则。
-- `master` 是统一主维护与发布来源分支；四模块独立构建，不因页面修改自动重启交易容器。
+- `master` 是统一主维护与发布来源分支；三模块独立构建，不因页面修改自动重启交易容器。
 - 本地负责研究、训练、回测和导出模型包；服务器只负责选定模型的增量数据、推理排名、交易、结算和重训请求，不开放远程训练和回测。
 - Web 写接口必须认证并校验 CSRF；Python 内网接口使用独立凭据，只由 Python 写 SQLite，Java 数据挂载只读。
-- Windows 桌面端不运行 Java 或本地 HTTP 服务，通过受限进程调用相同 Python 核心；研究数据与线上状态分开，不上传本地 SQLite。
+- 本地研究通过 Python CLI 进行；研究数据与线上状态分开，不上传本地 SQLite。
+- 新研究前先查询服务器 Web 的共享研究档案并核对适用合同；本地 `stock model-research --search` 只查本地状态，不能代替线上全量查询。研究完成后登记结论、证据等级和制品路径，未知信息标注未知，不记录凭据。
 - `STOCK_TRADING_HOME` 显式指定运行根目录；模型包在执行边界切换，线上已有行情、订单和持仓关联不得覆盖。
 - 新增或修改 Python 文件必须保持首尾 `AI_GENERATE_START/END` 标记并递增计数；格式敏感文件不添加标记。
 

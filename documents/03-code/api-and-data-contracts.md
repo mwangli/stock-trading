@@ -127,11 +127,9 @@ Java 由当前会话补充 `source=WEB` 和 `requestedBy`，再以独立 Bearer 
 
 Python 内网成功结果直接返回 JSON，不套 Java `ApiResponse`；Java 适配成功后才包装。核心错误包括认证 401、参数 400、不存在 404、活动任务冲突 409、包过大 413、文件或状态暂不可用 503。通用任务 JSON 上限 1 MiB；接口不接受分块传输替代声明的长度。
 
-## Tauri 本地进程契约
+## 本地研究进程入口
 
-本地研究通过 `localCommandTransport` 的 Tauri `invoke` 调用 `core_catalog/core_submit/core_runs/core_run/core_logs` 等受限原生命令，再以 JSON stdin/stdout 调用 `stock-core-task --environment local`。不经过 Java，也不启动本地 HTTP。
-
-`research-snapshot/research-files/research-file-metadata/research-preview` 只允许 local，不能当作服务器接口。普通浏览器没有 Tauri bridge；共用 React 类型不等于共用所有环境权限。
+本地研究可通过 `stock` 或 `stock-core-task --environment local` 调用 Python 核心。研究快照、文件索引和预览属于 local 进程入口，不能当作服务器 HTTP 接口；普通浏览器不能直接调用本机 Python。
 
 ## 可选 Agent 接口
 

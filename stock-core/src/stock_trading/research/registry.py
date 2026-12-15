@@ -1,12 +1,14 @@
-# AI_GENERATE_START--2 ---
+# AI_GENERATE_START--2 -----
 
 from __future__ import annotations
 
 import hashlib
 import json
+import re
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
+from uuid import uuid4
 
 from stock_trading.config import AppConfig
 from stock_trading.research.config import (
@@ -16,6 +18,7 @@ from stock_trading.research.config import (
     resolve_model_spec,
 )
 from stock_trading.research.model import create_research_model
+from stock_trading.runtime.jobs import redact
 from stock_trading.state.store import StateStore
 
 
@@ -281,9 +284,126 @@ def run_model_research(
         raise
 
 
-def list_model_research(config: AppConfig, limit: int = 50) -> dict[str, Any]:
-    rows = StateStore(config.state_db_path).list_model_research(limit)
-    return {"count": len(rows), "items": rows}
+def archive_model_research(config: AppConfig, archive_path: Path) -> dict[str, Any]:
+    raw = archive_path.read_bytes()
+    request = json.loads(raw.decode("utf-8"))
+    if not isinstance(request, dict):
+        raise ValueError("研究档案 JSON 根节点必须是对象")
+    if redact(request) != request:
+        raise ValueError("研究档案包含敏感字段或内容，请移除后再登记")
+    topic = request.get("topic")
+    if not isinstance(topic, str) or not topic.strip():
+        raise ValueError("研究档案必须包含非空 topic")
+    summary = request.get("summary", {})
+    if not isinstance(summary, dict):
+        raise ValueError("研究档案的 summary 必须是对象")
+    model_id = request.get("modelId")
+    if model_id is not None and not isinstance(model_id, str):
+        raise ValueError("研究档案的 modelId 必须是字符串")
+    store = StateStore(config.state_db_path)
+    for field in ("baselineResearchId", "parentResearchId"):
+        reference = request.get(field)
+        if reference is not None and (
+            not isinstance(reference, str) or store.get_model_research(reference) is None
+        ):
+            raise ValueError(f"{field} 指定的研究记录不存在")
+    now = datetime.now(UTC).isoformat()
+    record = _research_record(
+        research_id=f"archive-{uuid4()}",
+        config_hash=canonical_config_hash(request),
+        topic=topic.strip(),
+        model_id=model_id,
+        status="ARCHIVED",
+        decision=str(request.get("decision") or "REVIEW"),
+        config_payload=request,
+        summary=summary,
+        artifact_path=archive_path.resolve(),
+        artifact_hash=hashlib.sha256(raw).hexdigest(),
+        created_at=now,
+        finished_at=now,
+        hypothesis=request.get("hypothesis"),
+        changed_variable=request.get("changedVariable"),
+        baseline_research_id=request.get("baselineResearchId"),
+        parent_research_id=request.get("parentResearchId"),
+        conclusion=request.get("conclusion"),
+    )
+    store.save_model_research(record)
+    return {"status": "ARCHIVED", "research": record}
+
+
+class ResearchConflict(ValueError):
+    pass
+
+
+def import_shared_research(config: AppConfig, records: object) -> dict[str, Any]:
+    if not isinstance(records, list) or not 1 <= len(records) <= 100:
+        raise ValueError("研究记录必须是 1 至 100 条的数组")
+    allowed = {
+        "researchId", "topic", "hypothesis", "changedVariable", "modelId", "label",
+        "timeContract", "data", "code", "evidenceLevel", "summary", "conclusion",
+        "artifacts", "sourceHash", "baselineResearchId", "parentResearchId",
+        "researchDate", "decision", "method", "source",
+    }
+    prepared = []
+    for item in records:
+        if not isinstance(item, dict) or set(item) - allowed or redact(item) != item:
+            raise ValueError("研究记录包含未允许或敏感的字段")
+        research_id, topic = item.get("researchId"), item.get("topic")
+        if not isinstance(research_id, str) or not re.fullmatch(r"(?:history|archive)-[A-Za-z0-9_-]{1,96}", research_id):
+            raise ValueError("研究记录 ID 无效")
+        if not isinstance(topic, str) or not topic.strip() or len(topic) > 200:
+            raise ValueError("研究主题必须为 1 至 200 个字符")
+        if not isinstance(item.get("summary", {}), dict):
+            raise ValueError("研究摘要必须是对象")
+        for field in ("hypothesis", "changedVariable", "modelId", "conclusion", "decision", "sourceHash"):
+            if item.get(field) is not None and not isinstance(item[field], str):
+                raise ValueError(f"研究字段类型无效：{field}")
+        encoded = json.dumps(item, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False)
+        prepared.append((item, encoded, hashlib.sha256(encoded.encode("utf-8")).hexdigest()))
+    store = StateStore(config.state_db_path)
+    store.initialize()
+    inserted = 0
+    reused = 0
+    now = datetime.now(UTC).isoformat()
+    with store._connect() as connection:
+        connection.execute("BEGIN IMMEDIATE")
+        for item, encoded, digest in prepared:
+            existing = connection.execute(
+                "SELECT source_hash, status FROM model_research WHERE research_id = ?", (item["researchId"],)
+            ).fetchone()
+            if existing:
+                if existing["status"] != "ARCHIVED" or existing["source_hash"] != digest:
+                    raise ResearchConflict(f"研究记录 {item['researchId']} 已存在且内容不同，未覆盖现有记录")
+                reused += 1
+                continue
+            connection.execute(
+                """INSERT INTO model_research(
+                    research_id, config_hash, topic, hypothesis, changed_variable, model_id,
+                    status, decision, config_json, summary_json, conclusion, artifact_path,
+                    artifact_hash, source_hash, created_at, finished_at
+                ) VALUES (?, ?, ?, ?, ?, ?, 'ARCHIVED', ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                (item["researchId"], canonical_config_hash(item), item["topic"].strip(),
+                 item.get("hypothesis"), item.get("changedVariable"), item.get("modelId"),
+                 item.get("decision") or "REVIEW", encoded,
+                 json.dumps(item.get("summary", {}), ensure_ascii=False, allow_nan=False),
+                 item.get("conclusion"), "local", item.get("sourceHash") or "unknown",
+                 digest, now, now),
+            )
+            inserted += 1
+    return {"inserted": inserted, "reused": reused}
+
+
+def list_model_research(
+    config: AppConfig, limit: int = 50, keyword: str | None = None, offset: int = 0
+) -> dict[str, Any]:
+    rows = StateStore(config.state_db_path).list_model_research(limit, keyword, offset)
+    total = rows[0]["total_count"] if rows else 0
+    if not rows and offset:
+        first = StateStore(config.state_db_path).list_model_research(1, keyword, 0)
+        total = first[0]["total_count"] if first else 0
+    for row in rows:
+        row.pop("total_count")
+    return {"count": len(rows), "total": total, "items": rows}
 
 
 def show_model_research(config: AppConfig, research_id: str) -> dict[str, Any]:
@@ -307,6 +427,9 @@ def compare_model_research(
                 "modelId": item["model_id"],
                 "topic": item["topic"],
                 "decision": item["decision"],
+                "conclusion": item["conclusion"],
+                "config": item["config"],
+                "summary": item["summary"],
                 "results": item["results"],
             }
             for item in items
@@ -467,6 +590,7 @@ def _research_record(
     artifact_path: Path,
     created_at: str,
     finished_at: str,
+    artifact_hash: str | None = None,
     hypothesis: object = None,
     changed_variable: object = None,
     baseline_research_id: object = None,
@@ -491,7 +615,7 @@ def _research_record(
         "summary": summary,
         "conclusion": _optional_text(conclusion),
         "artifact_path": str(artifact_path),
-        "artifact_hash": (
+        "artifact_hash": artifact_hash or (
             _sha256_file(artifact_file)
             if artifact_file is not None
             else hashlib.sha256(str(artifact_path).encode("utf-8")).hexdigest()
@@ -769,4 +893,4 @@ def _optional_text(value: object) -> str | None:
     return None if value is None else str(value)
 
 
-# AI_GENERATE_END--2 ---
+# AI_GENERATE_END--2 -----

@@ -13,6 +13,7 @@ import org.springframework.web.multipart.MultipartFile;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.URI;
+import java.net.URLEncoder;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
@@ -93,6 +94,42 @@ public class CoreCommandService {
         return get("/internal/commandRun/" + runId + "/logs");
     }
 
+    public ResponseEntity<ApiResponse<JsonNode>> researchList(String keyword, int limit, int offset) {
+        if (limit < 1 || limit > 200 || offset < 0) {
+            throw new IllegalArgumentException("研究记录分页参数无效");
+        }
+        if (keyword.length() > 256) {
+            throw new IllegalArgumentException("研究检索关键词不能超过 256 个字符");
+        }
+        return get("/internal/research/list?keyword=" + URLEncoder.encode(keyword, StandardCharsets.UTF_8)
+                + "&limit=" + limit + "&offset=" + offset);
+    }
+
+    public ResponseEntity<ApiResponse<JsonNode>> researchDetail(String researchId) {
+        if (!researchId.matches("[A-Za-z0-9_-]{1,128}")) {
+            throw new IllegalArgumentException("研究记录 ID 无效");
+        }
+        return get("/internal/research/" + URLEncoder.encode(researchId, StandardCharsets.UTF_8));
+    }
+
+    public ResponseEntity<ApiResponse<JsonNode>> importResearch(JsonNode payload) {
+        if (!payload.isObject() || !payload.path("records").isArray() || payload.path("records").isEmpty()) {
+            throw new IllegalArgumentException("研究记录必须是非空数组");
+        }
+        try {
+            byte[] body = objectMapper.writeValueAsBytes(payload);
+            if (body.length > 1_048_576) {
+                return ResponseEntity.status(413).body(ApiResponse.error("研究记录请求不能超过 1 MiB"));
+            }
+            return send(request("/internal/research/import", timeout)
+                    .header("Content-Type", "application/json")
+                    .POST(HttpRequest.BodyPublishers.ofByteArray(body))
+                    .build(), true);
+        } catch (IOException exception) {
+            return ResponseEntity.badRequest().body(ApiResponse.error("研究记录无法编码"));
+        }
+    }
+
     public ResponseEntity<ApiResponse<JsonNode>> upload(MultipartFile file) {
         if (file.isEmpty()) {
             throw new IllegalArgumentException("模型包不能为空");
@@ -153,7 +190,7 @@ public class CoreCommandService {
 
     private ResponseEntity<ApiResponse<JsonNode>> unavailable(boolean mutation) {
         return ResponseEntity.status(503).body(ApiResponse.error(mutation
-                ? "调用结果尚不确定；命令请使用相同 requestId 查询或重新提交，勿生成新请求重复执行"
+                ? "调用结果尚不确定；请先查询结果，再使用原始请求重新提交，勿重复执行"
                 : "暂时无法读取 Python 核心状态"));
     }
 }

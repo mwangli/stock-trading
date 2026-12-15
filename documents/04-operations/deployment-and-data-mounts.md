@@ -32,9 +32,9 @@ Compose 的 `console` 网络连接前后端，`core` 为内部网络连接 Java 
 
 ## 单仓 CI/CD
 
-`master` 是唯一主维护与发布来源。`ci-cd.yml` 在 push/PR 时运行四模块检查；部署只在 `workflow_dispatch`、`deploy=true`、`refs/heads/master` 条件下进行。
+`master` 是唯一主维护与发布来源。`ci-cd.yml` 在 push/PR 时运行 Python、Server、Web 三模块检查；当前工作流在 `master` 的 push 和手动触发时构建镜像并进入部署流程。
 
-镜像模块由输入 `modules` 选择，当前选择是 `all` 或单一服务。镜像发布依赖 Python、Server、Web 检查；桌面检查另行观察，不能因为 deploy 成功就省略其结论。
+镜像模块由输入 `modules` 选择，当前选择是 `all` 或单一服务。镜像发布依赖 Python、Server、Web 检查。
 
 部署步骤：
 

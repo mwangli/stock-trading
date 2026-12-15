@@ -13,13 +13,13 @@ source_paths:
   - master@stock-web/src/desktop/DesktopApp.tsx
   - master@stock-web/src/mobile/MobileApp.tsx
   - master@stock-web/src/mobile/layouts/MobileLayout.tsx
-  - master@stock-web/src/research/DesktopResearchApp.tsx
   - master@stock-web/src/commands/transport.ts
   - master@stock-web/scripts/check-platform-boundaries.mjs
-  - master@stock-desktop/src-tauri/src/main.rs
 ---
 
 # PC、移动端与桌面研究界面
+
+> 历史说明：桌面研究应用及其 Tauri 桥接已移除；以下涉及桌面研究的入口、目录、transport 和命令仅保留为历史设计。当前 Web 仅保留 PC 与移动端，本地研究通过 Python CLI 进行。
 
 ## 三个界面入口
 

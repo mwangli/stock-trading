@@ -19,7 +19,7 @@ source_paths:
 
 ## 数据链路与权威来源
 
-市场数据由 `stock-core` 的 Python 链路采集和派生。当前 `master` 单仓包含 Python 核心、Java 控制台、React Web 和 Tauri 桌面薄壳；不再依赖两个分支分别维护业务和页面。
+市场数据由 `stock-core` 的 Python 链路采集和派生。当前 `master` 单仓包含 Python 核心、Java 控制台和 React Web；本地研究通过 Python CLI 进行。
 
 ```text
 外部行情 → raw Parquet → derived 数据 → Qlib → 特征/标签/模型

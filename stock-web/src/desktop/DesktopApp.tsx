@@ -13,6 +13,7 @@ const StockInformation = lazy(() => import('./pages/stockInformation'));
 const HistoryOrders = lazy(() => import('./pages/historyOrders'));
 const TradeRecords = lazy(() => import('./pages/tradeRecords'));
 const ModelInfo = lazy(() => import('./pages/modelInfo'));
+const ResearchRecords = lazy(() => import('./pages/researchRecords'));
 const TradeRecordDemos = lazy(() => import('./pages/tradeRecordDemos'));
 const UiStyleDemos = lazy(() => import('./pages/uiStyleDemos'));
 const Logs = lazy(() => import('./pages/logs'));
@@ -59,6 +60,7 @@ const DesktopApp = () => (
             <Route path="historyOrders" element={<HistoryOrders />} />
             <Route path="tradeRecords" element={<TradeRecords />} />
             <Route path="modelInfo" element={<ModelInfo />} />
+            <Route path="researchRecords" element={<ResearchRecords />} />
             <Route path="commands" element={<Commands />} />
             <Route path="orderRecords" element={<Navigate to="/tradeRecords" replace />} />
             <Route path="tradeRecordDemos" element={<TradeRecordDemos />} />

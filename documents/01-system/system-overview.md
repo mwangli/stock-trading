@@ -13,7 +13,6 @@ source_paths:
   - master@stock-core/src/stock_trading/runtime/operations.py
   - master@stock-server/src/main/java/com/stock/console/command/CommandController.java
   - master@stock-web/src/App.tsx
-  - master@stock-desktop/src-tauri/src/main.rs
 ---
 
 # 系统总览
@@ -24,7 +23,7 @@ source_paths:
 
 模型只负责评分和排序，不直接生成任意委托。交易日期、权限、资金、数量、实时五档、报价、撤单与恢复由 Python 实现；券商决定订单是否接受，以及成交和撤单的最终状态。排名靠前不等于能够成交，更不等于已经获利。
 
-## 单仓四模块
+## 单仓三模块
 
 当前统一维护来源是 `master`，不是分别维护 Python 与 Web 两个产品分支。
 
@@ -32,8 +31,7 @@ source_paths:
 |---|---|---|
 | `stock-core` | Python 业务核心：行情、研究、排名、交易、结算、任务与模型交付 | 唯一业务状态写入方，不内置调度框架 |
 | `stock-server` | Java 17 认证、只读查询、固定业务命令和模型包调用 | 不重写交易规则，不写 Python SQLite，不调用任意 Shell |
-| `stock-web` | React Web 控制台、PC/移动端页面、共享研究界面与文档工作台 | 不直接访问券商或宿主机文件 |
-| `stock-desktop` | Windows Tauri 薄壳，复用研究界面，通过受限进程调用同一 Python 核心 | 不启动 Java 或本地 HTTP 服务，不承担线上交易 |
+| `stock-web` | React Web 控制台、PC/移动端页面与文档工作台 | 不直接访问券商或宿主机文件 |
 
 不恢复历史 Java 交易引擎、Quartz、MySQL、MongoDB，也不增加第二套状态库或模型服务。线上 Web 可以提交受限任务，因此不能再把它描述为“绝无写操作的旧只读页面”；但交易事实仍只由 Python 写入。
 
