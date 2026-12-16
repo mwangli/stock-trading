@@ -40,6 +40,7 @@ Thumbs.db
 /.understand-anything/
 /dist/
 /build/
+stock-core/build/
 
 # graft's local graph cache — regenerable, not committed (run `graft build`).
 **/dist-desktop
