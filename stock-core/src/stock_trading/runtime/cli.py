@@ -1,4 +1,4 @@
-# AI_GENERATE_START------
+# AI_GENERATE_START---------
 
 from __future__ import annotations
 
@@ -19,19 +19,34 @@ from stock_trading.runtime.jobs import BusyError, JobStore, execution_lock, now,
 class _TaskOutput:
     def __init__(self, stream: Any) -> None:
         self.stream = stream
+        self.console = sys.stdout if os.getenv("STOCK_CORE_CONSOLE_LOG") == "1" else None
         self.pending = ""
 
     def write(self, content: str) -> int:
         self.pending += content
         while "\n" in self.pending:
             line, self.pending = self.pending.split("\n", 1)
-            self.stream.write(redact(line) + "\n")
+            line = redact(line) + "\n"
+            self.stream.write(line)
             self.stream.flush()
+            if self.console is not None:
+                try:
+                    self.console.write(line)
+                    self.console.flush()
+                except OSError:
+                    self.console = None
         return len(content)
 
     def flush(self) -> None:
         if self.pending:
-            self.stream.write(redact(self.pending))
+            line = redact(self.pending)
+            self.stream.write(line)
+            if self.console is not None:
+                try:
+                    self.console.write(line)
+                    self.console.flush()
+                except OSError:
+                    self.console = None
             self.pending = ""
         self.stream.flush()
 
@@ -41,7 +56,9 @@ class _TaskOutput:
 
 def run_worker(store: JobStore, run_id: str) -> None:
     try:
-        with execution_lock(store.home / "data/state/scheduler.lock"):
+        with contextlib.ExitStack() as locks:
+            with execution_lock(store.home / "data/state/command-admission.lock", wait=True):
+                locks.enter_context(execution_lock(store.home / "data/state/scheduler.lock"))
             run = store.get(run_id)
             if run["status"] != "PENDING":
                 return
@@ -50,15 +67,18 @@ def run_worker(store: JobStore, run_id: str) -> None:
             path = store.home / "data/logs/commands" / f"{run_id}.log"
             path.parent.mkdir(parents=True, exist_ok=True)
             with path.open("a", encoding="utf-8") as stream:
-                from stock_trading.utils.logging_utils import configure_logging
+                from stock_trading.utils.logging_utils import LogContextFilter, _ColorFormatter, configure_logging
                 configure_logging(store.home)
                 output = _TaskOutput(stream)
                 handler = logging.StreamHandler(output)
-                handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(message)s"))
+                handler.addFilter(LogContextFilter())
+                handler.setFormatter(_ColorFormatter(use_color=False))
                 logger = logging.getLogger("stock_trading")
                 logger.setLevel(logging.INFO)
                 logger.addHandler(handler)
                 try:
+                    if output.console is not None:
+                        output.write(f"Task started: {run['action']}\n")
                     with contextlib.redirect_stdout(output), contextlib.redirect_stderr(output):
                         from stock_trading.runtime.catalog import validate
                         from stock_trading.runtime.operations import execute
@@ -67,6 +87,8 @@ def run_worker(store: JobStore, run_id: str) -> None:
                         result = execute(config, run["action"], parameters)
                     status = "PARTIAL" if result.get("status") == "PARTIAL" else "SUCCEEDED"
                     store.finish(run_id, status, result, None)
+                    if output.console is not None:
+                        output.write(f"Task finished: {status}\n")
                 except BaseException as error:
                     output.write(f"{type(error).__name__}：{redact(str(error))}\n")
                     store.finish(run_id, "INTERRUPTED" if isinstance(error, (KeyboardInterrupt, SystemExit)) else "FAILED",
@@ -75,7 +97,10 @@ def run_worker(store: JobStore, run_id: str) -> None:
                     logger.removeHandler(handler)
                     output.flush()
     except BusyError:
-        store.finish(run_id, "FAILED", None, "另一执行入口占用运行锁，请核对任务与券商事实后再操作")
+        message = "另一执行入口占用运行锁，请核对任务与券商事实后再操作"
+        store.finish(run_id, "FAILED", None, message)
+        if os.getenv("STOCK_CORE_CONSOLE_LOG") == "1":
+            print(f"ERROR | task={store.get(run_id)['action']} | {message}", flush=True)
 
 
 def main() -> None:
@@ -156,4 +181,4 @@ def main() -> None:
 if __name__ == "__main__":
     main()
 
-# AI_GENERATE_END------
+# AI_GENERATE_END---------

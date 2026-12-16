@@ -1,4 +1,4 @@
-# AI_GENERATE_START--
+# AI_GENERATE_START---
 
 from __future__ import annotations
 
@@ -50,6 +50,8 @@ class CoreHandler(BaseHTTPRequestHandler):
         self.send_header("Cache-Control", "no-store")
         self.end_headers()
         self.wfile.write(content)
+        if os.getenv("STOCK_CORE_CONSOLE_LOG") == "1":
+            print(f"HTTP {self.command} {status}", flush=True)
 
     def do_GET(self) -> None:
         self._handle("GET")
@@ -165,6 +167,8 @@ def main() -> None:
     if token and len(token) < 32:
         raise ValueError("STOCK_CORE_TOKEN 配置时须为至少 32 个字符的独立调用凭据")
     server = CoreServer((os.getenv("STOCK_CORE_HOST", "0.0.0.0"), int(os.getenv("STOCK_CORE_PORT", "8765"))), home, token)
+    if os.getenv("STOCK_CORE_CONSOLE_LOG") == "1":
+        print(f"Stock Core listening on {server.server_address[0]}:{server.server_address[1]}", flush=True)
     try:
         server.serve_forever()
     finally:
@@ -174,4 +178,4 @@ def main() -> None:
 if __name__ == "__main__":
     main()
 
-# AI_GENERATE_END--
+# AI_GENERATE_END---

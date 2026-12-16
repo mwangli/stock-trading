@@ -1,7 +1,8 @@
-# AI_GENERATE_START---
+# AI_GENERATE_START-----
 
 from __future__ import annotations
 
+import errno
 import json
 import math
 import os
@@ -29,7 +30,7 @@ def now() -> str:
 
 
 @contextmanager
-def execution_lock(path: Path) -> Iterator[None]:
+def execution_lock(path: Path, *, wait: bool = False) -> Iterator[None]:
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("a+b") as stream:
         if os.name == "nt":
@@ -39,13 +40,15 @@ def execution_lock(path: Path) -> Iterator[None]:
                 stream.flush()
             stream.seek(0)
             try:
-                msvcrt.locking(stream.fileno(), msvcrt.LK_NBLCK, 1)
+                msvcrt.locking(stream.fileno(), msvcrt.LK_LOCK if wait else msvcrt.LK_NBLCK, 1)
             except OSError as error:
+                if error.errno not in (errno.EACCES, errno.EAGAIN, errno.EDEADLK):
+                    raise
                 raise BusyError("已有任务正在执行") from error
         else:
             import fcntl
             try:
-                fcntl.flock(stream.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                fcntl.flock(stream.fileno(), fcntl.LOCK_EX | (0 if wait else fcntl.LOCK_NB))
             except BlockingIOError as error:
                 raise BusyError("已有任务正在执行") from error
         try:
@@ -170,6 +173,10 @@ class JobStore:
         return {"runs": summaries}
 
     def recover(self) -> None:
+        with execution_lock(self.home / "data/state/command-admission.lock"):
+            self._recover()
+
+    def _recover(self) -> None:
         with self.connect() as connection:
             active = connection.execute("SELECT 1 FROM command_run WHERE status IN ('PENDING','RUNNING')").fetchone()
         if active is None:
@@ -196,7 +203,7 @@ class JobStore:
                     raise BusyError("同一 requestId 不得用于不同任务")
                 return existing
             try:
-                self.recover()
+                self._recover()
             except BusyError:
                 raise BusyError("已有任务执行中，请查询任务后再操作") from None
             with self.connect() as connection:
@@ -211,7 +218,8 @@ class JobStore:
                      datetime.now(ZoneInfo("Asia/Shanghai")).date().isoformat(), now()))
             command = [sys.executable, "-P", "-m", "stock_trading.runtime.cli", "--home", str(self.home),
                        "--environment", environment, "worker", "--run-id", run_id]
-            options: dict[str, Any] = {"stdin": subprocess.DEVNULL, "stdout": subprocess.DEVNULL,
+            console_output = None if os.getenv("STOCK_CORE_CONSOLE_LOG") == "1" else subprocess.DEVNULL
+            options: dict[str, Any] = {"stdin": subprocess.DEVNULL, "stdout": console_output,
                                        "stderr": subprocess.DEVNULL, "close_fds": True, "cwd": self.home}
             if os.name == "nt":
                 options["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW
@@ -241,4 +249,4 @@ class JobStore:
             text = stream.read().decode("utf-8", errors="replace")
         return {"lines": redact(text.splitlines()[-500:])}
 
-# AI_GENERATE_END---
+# AI_GENERATE_END-----
