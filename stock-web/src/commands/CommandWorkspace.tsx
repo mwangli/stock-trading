@@ -1,7 +1,7 @@
 // AI_GENERATE_START--
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Alert, Button, Card, Col, Descriptions, Empty, Form, Input, InputNumber, Row, Select, Space, Switch, Table, Tag, Typography } from 'antd';
+import { Alert, Button, Card, Col, Descriptions, Empty, Form, Input, InputNumber, Row, Select, Space, Switch, Table, Tabs, Tag, Typography } from 'antd';
 import { ReloadOutlined, UploadOutlined } from '@ant-design/icons';
 import { commandError, isRunning, type CommandCatalog, type CommandDefinition, type CommandRequest, type CommandRun, type CommandTransport, type ParameterValue, type RunStatus } from './contracts';
 import './styles.css';
@@ -63,6 +63,7 @@ export default function CommandWorkspace({ transport, local = false }: { transpo
   const [form] = Form.useForm<Record<string, ParameterValue>>();
   const [catalog, setCatalog] = useState<CommandCatalog | null>(null);
   const [action, setAction] = useState<string>();
+  const [activeTab, setActiveTab] = useState('commands');
   const [runs, setRuns] = useState<CommandRun[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [selectedRun, setSelectedRun] = useState<CommandRun | null>(null);
@@ -179,6 +180,7 @@ export default function CommandWorkspace({ transport, local = false }: { transpo
       setRuns((current) => [run, ...current.filter((item) => item.runId !== run.runId)]);
       setSelectedId(run.runId);
       setSelectedRun(run);
+      setActiveTab('runs');
     } catch (failure) {
       const status = (failure as { response?: { status?: number } } | null)?.response?.status;
       if (status && [400, 401, 403, 404, 409, 422].includes(status)) rememberPending(null);
@@ -198,6 +200,7 @@ export default function CommandWorkspace({ transport, local = false }: { transpo
       setRuns((current) => [run, ...current.filter((item) => item.runId !== run.runId)]);
       setSelectedId(run.runId);
       setSelectedRun(run);
+      setActiveTab('runs');
     } catch (failure) {
       setError(commandError(failure));
     } finally {
@@ -241,9 +244,9 @@ export default function CommandWorkspace({ transport, local = false }: { transpo
       <Alert type="info" showIcon title={local ? '本地研究环境' : '线上业务操作'} description={local ? '只调用本地研究与数据能力，不执行真实交易。交付包需另行上传到线上控制台。' : '只执行已登记的业务命令，不接受 Shell。任务完成、券商委托终态与交易收益闭环是不同状态。'} />
       {error && <Alert type="error" showIcon title="操作未完成" description={error} />}
       {pending && <Alert type="warning" showIcon title="上一次提交结果尚未确认" description={<Space orientation="vertical"><span>请求标识：{pending.requestId}。不会自动重试；重新查询使用相同标识提交，仍属于同一次请求，若原请求未被接受则可能开始执行。</span>{transport.byRequestId && <Button loading={submitting} onClick={() => void findPending()}>仅查询原请求</Button>}<Button loading={submitting} onClick={() => void execute(pending)}>使用原标识重新提交</Button></Space>} />}
-      <Row gutter={[16, 16]}>
-        <Col xs={24} xl={9}>
-          <Card title="发起命令" loading={loading} extra={<Tag>{catalog?.environment ?? (local ? 'local' : 'server')}</Tag>}>
+      <Tabs activeKey={activeTab} onChange={setActiveTab} items={[
+        { key: 'commands', label: '业务命令', forceRender: true, children: (
+          <Card title="选择业务命令" loading={loading} extra={<Tag>{catalog?.environment ?? (local ? 'local' : 'server')}</Tag>}>
             {catalog?.commands.length ? <>
               <Form.Item label="业务动作">
                 <Select value={action} disabled={submitting || !!pending} onChange={setAction} options={catalog.commands.map((item) => ({ value: item.action, label: item.label }))} />
@@ -255,17 +258,11 @@ export default function CommandWorkspace({ transport, local = false }: { transpo
               </Form>}
             </> : <Empty description="暂无可用命令；请检查 Python 环境或服务配置" />}
           </Card>
-          {transport.upload && <Card title="模型包交付" className="command-upload-card">
-            <Space orientation="vertical" style={{ width: '100%' }}>
-              <Typography.Text type="secondary">仅接受可信本地研究环境导出的 ZIP；上传暂存不代表模型已经启用。</Typography.Text>
-              <label className="command-file-label">选择模型包（最大 512 MiB）<input type="file" accept=".zip,application/zip" disabled={uploading} onChange={(event) => { setPackageFile(event.target.files?.[0] ?? null); setUploadedPackage(null); }} /></label>
-              <Button icon={<UploadOutlined />} disabled={!packageFile} loading={uploading} onClick={() => void upload()}>上传到暂存区</Button>
-              {uploadedPackage && <Alert type="success" title="模型包已暂存" description={<><div>包标识：{uploadedPackage.packageId}</div><div>请检查“导入模型”命令参数后执行，查看任务结果确认是否启用。</div></>} />}
-            </Space>
-          </Card>}
-        </Col>
-        <Col xs={24} xl={15}>
-          <Card title="最近执行" extra={<Button icon={<ReloadOutlined />} onClick={() => void refresh().catch((failure) => setError(commandError(failure)))}>刷新</Button>}>
+        ) },
+        { key: 'runs', label: '执行记录', children: (
+          <Row gutter={[16, 16]}>
+            <Col xs={24} xl={12}>
+              <Card title="最近执行" extra={<Button icon={<ReloadOutlined />} onClick={() => void refresh().catch((failure) => setError(commandError(failure)))}>刷新</Button>}>
             <Table<CommandRun>
               size="small"
               rowKey="runId"
@@ -280,8 +277,10 @@ export default function CommandWorkspace({ transport, local = false }: { transpo
                 { title: '开始时间', dataIndex: 'startedAt', render: (value: string | null, run) => displayTime(value ?? run.createdAt) },
               ]}
             />
-          </Card>
-          <Card title="执行详情" className="command-detail-card">
+              </Card>
+            </Col>
+            <Col xs={24} xl={12}>
+          <Card title="执行详情">
             {detailError && <Alert type="error" title="任务详情读取失败" description={detailError} />}
             {selectedRun ? <Space orientation="vertical" style={{ width: '100%' }}>
               <Descriptions size="small" column={1} items={[
@@ -299,8 +298,20 @@ export default function CommandWorkspace({ transport, local = false }: { transpo
               <pre className="command-log" aria-live="polite">{logs.length ? logs.join('\n') : '暂无日志'}</pre>
             </Space> : <Empty description={selectedId ? '正在读取任务详情' : '选择一条执行记录查看结果'} />}
           </Card>
-        </Col>
-      </Row>
+            </Col>
+          </Row>
+        ) },
+        ...(transport.upload ? [{ key: 'package', label: '模型包交付', children: (
+          <Card title="模型包交付">
+            <Space orientation="vertical" style={{ width: '100%' }}>
+              <Typography.Text type="secondary">仅接受可信本地研究环境导出的 ZIP；上传暂存不代表模型已经启用。</Typography.Text>
+              <label className="command-file-label">选择模型包（最大 512 MiB）<input type="file" accept=".zip,application/zip" disabled={uploading} onChange={(event) => { setPackageFile(event.target.files?.[0] ?? null); setUploadedPackage(null); }} /></label>
+              <Button icon={<UploadOutlined />} disabled={!packageFile} loading={uploading} onClick={() => void upload()}>上传到暂存区</Button>
+              {uploadedPackage && <Alert type="success" title="模型包已暂存" description={<><div>包标识：{uploadedPackage.packageId}</div><div>请检查“导入模型”命令参数后执行，查看任务结果确认是否启用。</div><Button onClick={() => setActiveTab('commands')}>前往业务命令</Button></>} />}
+            </Space>
+          </Card>
+        ) }] : []),
+      ]} />
     </div>
   );
 }
