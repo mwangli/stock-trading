@@ -1,11 +1,13 @@
-# AI_GENERATE_START-1
+# AI_GENERATE_START-2
 
 from __future__ import annotations
 
+import hashlib
 import json
 import pickle
 from datetime import date
 from pathlib import Path
+from time import perf_counter
 from typing import Any
 
 import numpy as np
@@ -16,13 +18,16 @@ from stock_trading.market.storage import ParquetMarketStore
 from stock_trading.research.candidate_data import _retain_signal_features
 from stock_trading.research.config import resolve_model_spec
 from stock_trading.research.dataset import BASIC_FEATURE_FIELDS
-from stock_trading.research.model import _fit_binary_classifier
+from stock_trading.research.model import EARLY_STOPPING_ROUNDS
 
 
 MODEL_ID = "L1_daily_direction_LightGBM"
 
 
-def _load_features(prepared_dir: Path, start: date, end: date) -> tuple[pd.DataFrame, pd.DatetimeIndex]:
+def _load_features(
+    prepared_dir: Path, start: date, end: date, *,
+    sample_size: int | None = None, qlib_workers: int = 2,
+) -> tuple[pd.DataFrame, pd.DatetimeIndex]:
     prepared_calendar = pd.DatetimeIndex(pd.to_datetime(
         (prepared_dir / "calendars/day.txt").read_text(encoding="utf-8").splitlines()
     ))
@@ -53,8 +58,19 @@ def _load_features(prepared_dir: Path, start: date, end: date) -> tuple[pd.DataF
             spans.setdefault(normalize_instrument(instrument), []).append(
                 (pd.Timestamp(first), pd.Timestamp(last))
             )
+    if sample_size is not None:
+        if sample_size < 1:
+            raise ValueError("样本股票数量必须大于零")
+        eligible = [
+            instrument for instrument, ranges in spans.items()
+            if any(first <= pd.Timestamp(start) <= last for first, last in ranges)
+        ]
+        eligible.sort(key=lambda instrument: (hashlib.sha256(instrument.encode("utf-8")).digest(), instrument))
+        spans = {instrument: spans[instrument] for instrument in eligible[:sample_size]}
     if not spans:
         raise ValueError("prepared 股票范围为空")
+    if qlib_workers not in (1, 2):
+        raise ValueError("Qlib worker 数量必须为 1 或 2")
     import qlib
     from qlib.constant import REG_CN
     from qlib.contrib.data.loader import Alpha158DL
@@ -63,7 +79,7 @@ def _load_features(prepared_dir: Path, start: date, end: date) -> tuple[pd.DataF
     fields, names = Alpha158DL.get_feature_config()
     fields.extend(f"${field}" for field in BASIC_FEATURE_FIELDS)
     names.extend(field.upper() for field in BASIC_FEATURE_FIELDS)
-    qlib.init(provider_uri=str(prepared_dir), region=REG_CN, kernels=2,
+    qlib.init(provider_uri=str(prepared_dir), region=REG_CN, kernels=qlib_workers,
               expression_cache=None, dataset_cache=None)
     frame = D.features(spans, fields + ["$close"], start_time=pd.Timestamp(start),
                        end_time=pd.Timestamp(end), freq="day", disk_cache=0)
@@ -71,6 +87,7 @@ def _load_features(prepared_dir: Path, start: date, end: date) -> tuple[pd.DataF
     features = _retain_signal_features(frame, names)
     if features.empty:
         raise ValueError("指定区间没有信号日有效收盘价的特征")
+    features.attrs["sampleInstruments"] = list(spans)
     return features, calendar
 
 
@@ -214,15 +231,21 @@ def _metrics(frame: pd.DataFrame, baseline: float) -> dict[str, Any]:
     return result
 
 
-def run_direction_study(prepared_dir: Path, market_dir: Path, output_dir: Path,
-                        start: date, end: date) -> dict[str, Any]:
+def _progress(stage: str, state: str, **details: Any) -> None:
+    print(json.dumps({"stage": stage, "state": state, **details}, ensure_ascii=False), flush=True)
+
+
+def _fit_window(
+    features: pd.DataFrame, labels: pd.DataFrame, calendar: pd.DatetimeIndex,
+    output_dir: Path, start: date, end: date, *, train_threads: int,
+    shared_timings: dict[str, float], sample_size: int | None, qlib_workers: int,
+    sample_instruments: list[str], selection_date: date,
+) -> dict[str, Any]:
+    import lightgbm as lgb
     from sklearn.linear_model import LogisticRegression
 
-    prepared_dir, market_dir, output_dir = map(Path, (prepared_dir, market_dir, output_dir))
     if output_dir.exists():
         raise ValueError(f"研究制品目录已存在: {output_dir}")
-    features, calendar = _load_features(prepared_dir, start, end)
-    labels = _labels(features, calendar, market_dir)
     splits = _split(calendar, start, end)
     available = features.notna().any(axis=1)
     target = labels["label"].where(available)
@@ -232,33 +255,129 @@ def run_direction_study(prepared_dir: Path, market_dir: Path, output_dir: Path,
         if selected.nunique() != 2:
             raise ValueError(f"{key} 段必须同时包含上涨和下跌标签")
         samples[key] = selected
+    if train_threads not in (2, 4, 8):
+        raise ValueError("LightGBM 线程数量必须为 2、4 或 8")
+    window = output_dir.name
+    _progress("training", "start", window=window, rows=len(samples["train"]), threads=train_threads)
+    started = perf_counter()
     spec = resolve_model_spec("L1_daily_LightGBM")
-    classifier, mode = _fit_binary_classifier(spec, features.loc[samples["train"].index], samples["train"],
-                                               features.loc[samples["early"].index], samples["early"], "direction")
-    if mode != "learned":
-        raise ValueError("方向分类器没有完成训练")
+    classifier = lgb.LGBMClassifier(
+        objective="binary", metric="binary_logloss", n_jobs=train_threads,
+        random_state=20261030, verbosity=-1, **dict(spec.algorithm_parameters),
+    )
+    classifier.fit(
+        features.loc[samples["train"].index], samples["train"].astype(int),
+        eval_set=[(features.loc[samples["early"].index], samples["early"].astype(int))],
+        eval_metric="binary_logloss",
+        callbacks=[lgb.early_stopping(EARLY_STOPPING_ROUNDS, verbose=False)],
+    )
+    training_seconds = perf_counter() - started
+    _progress("training", "done", window=window, seconds=round(training_seconds, 3))
+    _progress("calibration", "start", window=window, rows=len(samples["calibration"]))
+    started = perf_counter()
     calibration = classifier.predict_proba(features.loc[samples["calibration"].index])[:, list(classifier.classes_).index(1)]
     logits = np.log(np.clip(calibration, 1e-6, 1 - 1e-6) / np.clip(1 - calibration, 1e-6, 1 - 1e-6))
     calibrator = LogisticRegression(random_state=20261212, C=1e6).fit(logits.reshape(-1, 1), samples["calibration"].astype(int))
+    calibration_seconds = perf_counter() - started
+    _progress("calibration", "done", window=window, seconds=round(calibration_seconds, 3))
     model = {"model_id": MODEL_ID, "classifier": classifier, "calibrator": calibrator,
              "feature_names": list(features.columns),
              "conditional_probability": "next_day_up_given_valid_nonflat_close_and_known_unchanged_factors",
              "splits": {key: {"start": str(days[0].date()), "end": str(days[-1].date())} for key, days in splits.items()}}
+    _progress("evaluation", "start", window=window)
+    started = perf_counter()
     test_features = _select(features, splits["test"])
     predictions = _predictions(model, test_features).join(labels.reindex(test_features.index))
     predictions["model_id"] = MODEL_ID
     metrics = _metrics(predictions, float(samples["train"].mean()))
     metrics.update({"modelId": MODEL_ID, "splits": model["splits"],
                     "universe": "prepared 股票范围内信号日收盘价有效的股票；不代表全市场",
+                    "sampleSelection": {
+                        "requestedSize": sample_size,
+                        "selectionDate": str(selection_date),
+                        "rule": "sha256_instrument_order_among_prepared_spans_active_at_first_window_start" if sample_size is not None else "all_prepared_spans",
+                        "instruments": sample_instruments,
+                        "historicalUniverseSurvivorshipVerified": False,
+                    },
                     "labelContract": "下一交易日收盘相对信号日收盘，上涨/下跌；平盘及无法确认的标签排除",
                     "probabilityCondition": model["conditional_probability"],
+                    "parameters": {"qlibWorkers": qlib_workers, "trainThreads": train_threads},
                     "researchOnly": True})
     output_dir.mkdir(parents=True)
     with (output_dir / "model.pkl").open("wb") as stream:
         pickle.dump(model, stream, protocol=pickle.HIGHEST_PROTOCOL)
     predictions.reset_index().to_parquet(output_dir / "test_predictions.parquet", index=False)
+    metrics["timingsSeconds"] = {**shared_timings, "training": training_seconds,
+                                 "calibration": calibration_seconds,
+                                 "evaluationAndArtifactWrite": perf_counter() - started}
     (output_dir / "metrics.json").write_text(json.dumps(metrics, ensure_ascii=False, indent=2, allow_nan=False), encoding="utf-8")
+    _progress("evaluation", "done", window=window, seconds=round(perf_counter() - started, 3),
+              artifactPath=str(output_dir), evaluatedRows=metrics["evaluatedRows"],
+              accuracy=metrics.get("accuracy"), baselineBrier=metrics.get("baselineBrier"), brier=metrics.get("brier"))
     return metrics
+
+
+def run_direction_windows(
+    prepared_dir: Path, market_dir: Path, output_dir: Path,
+    windows: list[tuple[date, date]], *, sample_size: int | None = None,
+    qlib_workers: int = 2, train_threads: int = 2,
+) -> list[dict[str, Any]]:
+    prepared_dir, market_dir, output_dir = map(Path, (prepared_dir, market_dir, output_dir))
+    if output_dir.exists():
+        raise ValueError(f"研究制品目录已存在: {output_dir}")
+    if not windows or any(start > end for start, end in windows):
+        raise ValueError("研究窗口不能为空且起始日期不能晚于结束日期")
+    if train_threads not in (2, 4, 8) or qlib_workers not in (1, 2):
+        raise ValueError("Qlib worker 必须为 1 或 2，LightGBM 线程必须为 2、4 或 8")
+    windows = sorted(windows)
+    start, end = min(window[0] for window in windows), max(window[1] for window in windows)
+    _progress("features", "start", start=str(start), end=str(end), sampleSize=sample_size, qlibWorkers=qlib_workers)
+    started = perf_counter()
+    features, calendar = _load_features(prepared_dir, start, end, sample_size=sample_size, qlib_workers=qlib_workers)
+    feature_seconds = perf_counter() - started
+    _progress("features", "done", seconds=round(feature_seconds, 3), rows=len(features), columns=len(features.columns))
+    splits = [_split(calendar, first, last) for first, last in windows]
+    for left, right in zip(splits, splits[1:]):
+        if left["test"][-1] >= right["test"][0]:
+            raise ValueError("滚动窗口的测试期必须按顺序且不能重叠")
+    _progress("labels", "start", instruments=len(features.attrs["sampleInstruments"]))
+    started = perf_counter()
+    labels = _labels(features, calendar, market_dir)
+    label_seconds = perf_counter() - started
+    _progress("labels", "done", seconds=round(label_seconds, 3), rows=len(labels))
+    output_dir.mkdir(parents=True)
+    timings = {"sharedFeatureLoading": feature_seconds, "sharedLabelConstruction": label_seconds}
+    results = []
+    for index, (first, last) in enumerate(windows, 1):
+        results.append(_fit_window(features, labels, calendar, output_dir / f"window-{index:02d}",
+                                   first, last, train_threads=train_threads, shared_timings=timings,
+                                   sample_size=sample_size, qlib_workers=qlib_workers,
+                                   sample_instruments=features.attrs["sampleInstruments"], selection_date=start))
+    return results
+
+
+def run_direction_study(prepared_dir: Path, market_dir: Path, output_dir: Path,
+                        start: date, end: date, *, sample_size: int | None = None,
+                        qlib_workers: int = 2, train_threads: int = 2) -> dict[str, Any]:
+    prepared_dir, market_dir, output_dir = map(Path, (prepared_dir, market_dir, output_dir))
+    if output_dir.exists():
+        raise ValueError(f"研究制品目录已存在: {output_dir}")
+    if train_threads not in (2, 4, 8) or qlib_workers not in (1, 2):
+        raise ValueError("Qlib worker 必须为 1 或 2，LightGBM 线程必须为 2、4 或 8")
+    _progress("features", "start", start=str(start), end=str(end), sampleSize=sample_size, qlibWorkers=qlib_workers)
+    started = perf_counter()
+    features, calendar = _load_features(prepared_dir, start, end, sample_size=sample_size, qlib_workers=qlib_workers)
+    feature_seconds = perf_counter() - started
+    _progress("features", "done", seconds=round(feature_seconds, 3), rows=len(features), columns=len(features.columns))
+    _progress("labels", "start", instruments=len(features.attrs["sampleInstruments"]))
+    started = perf_counter()
+    labels = _labels(features, calendar, market_dir)
+    label_seconds = perf_counter() - started
+    _progress("labels", "done", seconds=round(label_seconds, 3), rows=len(labels))
+    return _fit_window(features, labels, calendar, output_dir, start, end, train_threads=train_threads,
+                       shared_timings={"sharedFeatureLoading": feature_seconds, "sharedLabelConstruction": label_seconds},
+                       sample_size=sample_size, qlib_workers=qlib_workers,
+                       sample_instruments=features.attrs["sampleInstruments"], selection_date=start)
 
 
 def predict_direction(prepared_dir: Path, model_dir: Path, output_path: Path, signal_date: date) -> pd.DataFrame:
@@ -281,4 +400,4 @@ def predict_direction(prepared_dir: Path, model_dir: Path, output_path: Path, si
     return predictions
 
 
-# AI_GENERATE_END-1
+# AI_GENERATE_END-2

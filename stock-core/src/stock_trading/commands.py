@@ -1,4 +1,4 @@
-# AI_GENERATE_START----------------------- -------------
+# AI_GENERATE_START----------------------- --------------
 
 from __future__ import annotations
 
@@ -1014,13 +1014,42 @@ def model_direction_study(
     end: str = typer.Option(..., "--end", help="信号结束日期 YYYY-MM-DD。"),
     prepared_dir: Path = typer.Option(Path("data/models/prepared/L1_daily"), "--prepared-dir"),
     market_dir: Path = typer.Option(Path("data/market"), "--market-dir"),
+    sample_size: int | None = typer.Option(None, "--sample-size", min=1, help="研究起始日有效股票的固定样本数。"),
+    qlib_workers: int = typer.Option(2, "--qlib-workers", help="Qlib worker 数量：1 或 2。"),
+    train_threads: int = typer.Option(2, "--train-threads", help="LightGBM 线程数量：2、4 或 8。"),
 ) -> None:
     """独立训练和评价下一交易日方向概率，不激活模型。"""
     from stock_trading.research.direction_study import run_direction_study
 
     run_direction_study(
         prepared_dir.resolve(), market_dir.resolve(), output.resolve(),
-        date.fromisoformat(start), date.fromisoformat(end),
+        date.fromisoformat(start), date.fromisoformat(end), sample_size=sample_size,
+        qlib_workers=qlib_workers, train_threads=train_threads,
+    )
+    echo(json.dumps({"artifactPath": str(output.resolve())}, ensure_ascii=False))
+
+
+@app.command("model-direction-windows")
+def model_direction_windows(
+    output: Path = typer.Option(..., "--output", help="新的滚动研究制品目录，禁止覆盖。"),
+    first_start: str = typer.Option(..., "--first-start", help="第一窗口开始日期 YYYY-MM-DD。"),
+    first_end: str = typer.Option(..., "--first-end", help="第一窗口结束日期 YYYY-MM-DD。"),
+    second_start: str = typer.Option(..., "--second-start", help="第二窗口开始日期 YYYY-MM-DD。"),
+    second_end: str = typer.Option(..., "--second-end", help="第二窗口结束日期 YYYY-MM-DD。"),
+    prepared_dir: Path = typer.Option(Path("data/models/prepared/L1_daily"), "--prepared-dir"),
+    market_dir: Path = typer.Option(Path("data/market"), "--market-dir"),
+    sample_size: int | None = typer.Option(None, "--sample-size", min=1),
+    qlib_workers: int = typer.Option(2, "--qlib-workers"),
+    train_threads: int = typer.Option(2, "--train-threads"),
+) -> None:
+    """复用日线特征依次评价两个独立方向研究窗口。"""
+    from stock_trading.research.direction_study import run_direction_windows
+
+    run_direction_windows(
+        prepared_dir.resolve(), market_dir.resolve(), output.resolve(),
+        [(date.fromisoformat(first_start), date.fromisoformat(first_end)),
+         (date.fromisoformat(second_start), date.fromisoformat(second_end))],
+        sample_size=sample_size, qlib_workers=qlib_workers, train_threads=train_threads,
     )
     echo(json.dumps({"artifactPath": str(output.resolve())}, ensure_ascii=False))
 
@@ -1161,4 +1190,4 @@ def main() -> None:
         raise SystemExit(1) from None
 
 
-# AI_GENERATE_END----------------------- -------------
+# AI_GENERATE_END----------------------- --------------
