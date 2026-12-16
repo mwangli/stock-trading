@@ -3,6 +3,7 @@ name: Monorepo CI/CD
 on:
   push:
     branches: [master]
+    tags: ['stock-trading/v*']
   pull_request:
     branches: [master]
   workflow_dispatch:
@@ -79,7 +80,7 @@ jobs:
 
   images:
     if: |
-      github.ref == 'refs/heads/master' && (
+      (github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/tags/stock-trading/v')) && (
         github.event_name == 'workflow_dispatch' || github.event_name == 'push'
       )
     runs-on: ubuntu-latest

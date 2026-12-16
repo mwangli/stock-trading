@@ -116,8 +116,9 @@ stock-trading4/
 ## CI/CD 自动部署
 
 - 项目通过 GitHub Actions 统一构建和部署，工作流定义在 `.github/workflows/ci-cd.yml`。
-- `push master` 自动触发完整链路：Python wheel + Java jar + Web dist 构建 → ACR 镜像 push → 生产服务器 docker compose 滚动重启。
-- PR 合入前也跑相同语法/构建检查，但不推送镜像也不影响生产；真正部署只发生在 `refs/heads/master` 上。
+- 用户提到推送、发布、构建或服务器部署时，默认通过 GitHub CI/CD 完成；优先采用提交并推送 TAG 触发，不在本地执行 Maven 构建、运行 jar 或使用 Docker 构建、部署。具体触发条件以现行工作流为准；不支持 TAG 触发时应明确说明，不能声称已通过 TAG 发布。
+- `push master` 或推送 `stock-trading/v*` TAG 自动触发完整链路：Python wheel + Java jar + Web dist 构建 → ACR 镜像 push → 生产服务器 docker compose 滚动重启；两种推送分别触发流水线。
+- PR 合入前也跑相同语法/构建检查，但不推送镜像也不影响生产；生产部署仅由 `master` 或 `stock-trading/v*` TAG 触发。
 - 也可在 GitHub Actions 页面手动 Run workflow，勾选 `deploy=true` 触发，可指定仅构建单个模块。
 - 部署环境凭据通过 GitHub `environment: production` 管理（`ACR_REGISTRY`、`ACR_USERNAME`、`ACR_PASSWORD`、`SERVER_HOST`、`SERVER_USER`、`SERVER_PASSWORD`、`SERVER_PORT`、`SERVER_FINGERPRINT`）。
 - 服务器侧部署流程由 `.github/script/deploy-images.sh` 驱动：备份 `.env` 和 SQLite → docker login ACR → 替换镜像 tag → `docker compose up -d --no-build --no-deps --wait` → 安装/更新 cron。
