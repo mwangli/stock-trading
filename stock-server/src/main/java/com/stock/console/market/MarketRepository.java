@@ -508,8 +508,8 @@ public class MarketRepository {
      * @return 规范化绝对路径
      */
     private String marketSource(String relativePath) {
-        return properties.marketDir().resolve(relativePath)
-                .toAbsolutePath().normalize().toString().replace('\\', '/');
+        return properties.marketDir().toAbsolutePath().normalize().toString().replace('\\', '/')
+                + "/" + relativePath;
     }
 
     /**
