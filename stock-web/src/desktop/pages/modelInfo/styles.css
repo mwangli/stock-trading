@@ -1,8 +1,10 @@
 /* AI_GENERATE_START ----------- */
 .model-matrix-page { display: grid; gap: 16px; }
-.matrix-summary { display: grid; grid-template-columns: repeat(3, minmax(150px, 1fr)) minmax(260px, 1.4fr); border: 1px solid var(--border-color); background: var(--panel-bg); }
+.matrix-summary { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); border: 1px solid var(--border-color); background: var(--panel-bg); }
 .matrix-summary > * { min-width: 0; padding: 16px; border-right: 1px solid var(--border-color); }
 .matrix-summary > *:last-child { border-right: 0; }
+.matrix-summary .ant-statistic-content { overflow-wrap: anywhere; font-size: 19px; }
+.model-research-section { min-width: 0; }
 .matrix-roadmap { display: grid; align-content: center; gap: 3px; }
 .matrix-roadmap span, .matrix-roadmap small { color: var(--text-secondary); font-size: 12px; }
 .matrix-roadmap strong { overflow-wrap: anywhere; color: var(--text-primary); font-size: 13px; }
@@ -65,9 +67,9 @@
 .model-list-action { color: var(--brand); cursor: pointer; }
 .model-evaluation-empty { color: var(--text-secondary); font-size: 11px; }
 @media (max-width: 1100px) {
-  .matrix-summary { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .matrix-summary > *:nth-child(2) { border-right: 0; }
-  .matrix-summary > *:nth-child(-n + 2) { border-bottom: 1px solid var(--border-color); }
+  .matrix-summary { grid-template-columns: 1fr; }
+  .matrix-summary > * { border-right: 0; border-bottom: 1px solid var(--border-color); }
+  .matrix-summary > *:last-child { border-bottom: 0; }
   .model-matrix-grid { grid-template-columns: 150px repeat(2, minmax(240px, 1fr)); overflow-x: auto; }
   .matrix-heading-meta { display: none; }
 }

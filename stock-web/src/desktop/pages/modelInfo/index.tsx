@@ -9,6 +9,7 @@ import { formatDateTime } from '@shared/utils/dateTime';
 import { commandError, isRunning } from '@shared/commands/contracts';
 import { webCommandTransport } from '@shared/commands/webTransport';
 import { usePageHeader } from '../../layouts/PageHeaderContext';
+import ResearchRecords from '../researchRecords';
 
 const { Text } = Typography;
 
@@ -128,7 +129,7 @@ const ModelInfo: React.FC = () => {
   const [loadError, setLoadError] = useState<string | null>(null);
   const [selectedModel, setSelectedModel] = useState<ModelVersion | null>(null);
   const [activatingModelId, setActivatingModelId] = useState<string | null>(null);
-  usePageHeader('横向比较算法，纵向比较数据等级与固定交易策略');
+  usePageHeader('查看模型状态、验证结果与研究记录');
 
   const loadOverview = useCallback(async () => {
     setLoading(true);
@@ -196,10 +197,10 @@ const ModelInfo: React.FC = () => {
     ...definition,
     model: versionById.get(definition.modelId),
   })), [versionById]);
-  const totals = useMemo(() => versions.reduce((result, item) => ({
-    trades: result.trades + Number(item.realized_trade_count ?? 0),
-    grossProfit: result.grossProfit + Number(item.gross_profit ?? 0),
-  }), { trades: 0, grossProfit: 0 }), [versions]);
+  const activeModel = modelRows.find((item) => isActiveStatus(item.model?.status));
+  const latestEvaluation = overview?.evaluations?.reduce<ModelEvaluation | undefined>((latest, item) =>
+    !latest || item.business_date > latest.business_date ? item : latest, undefined);
+  const totalTrades = versions.reduce((total, item) => total + Number(item.realized_trade_count ?? 0), 0);
 
   const evaluationColumns: ColumnsType<ModelEvaluation> = [
     { title: '业务日期', dataIndex: 'business_date', key: 'business_date', width: 120 },
@@ -217,15 +218,14 @@ const ModelInfo: React.FC = () => {
   return (
     <div className="app-page model-matrix-page">
       <section className="matrix-summary" aria-label="模型矩阵汇总">
-        <Statistic title="可用模型" value={modelRows.filter((item) => isReadyStatus(item.model?.status)).length} suffix="/ 4" />
-        <Statistic title="已实现闭环交易" value={totals.trades} />
-        <Statistic title="真实已实现毛收益" value={totals.grossProfit} precision={2} prefix="CNY" />
-        <div className="matrix-roadmap"><span>下一阶段</span><strong>T1_PM_SELL_PM_BUY</strong><small>分钟级午间决策，待数据完整后启用</small></div>
+        <Statistic title="当前模型" value={overview ? activeModel?.modelId ?? '未激活' : '-'} />
+        <Statistic title="最近评估" value={overview ? latestEvaluation?.decision ?? '暂无评估' : '-'} />
+        <Statistic title="已实现闭环交易" value={overview ? totalTrades : '-'} suffix={overview ? '笔' : undefined} />
       </section>
 
       <section className="model-matrix-section model-list-section">
         <div className="matrix-heading">
-          <div><h2>模型列表</h2><p>按模型版本查看训练状态、策略合同和可用评估指标；数据来自最新模型版本。</p></div>
+          <div><h2>模型列表</h2><p>比较模型状态与验证指标，完整信息可在详情中查看。</p></div>
           <div className="matrix-heading-meta"><span>当前交易合同</span><strong>T1 · 先卖后买</strong></div>
         </div>
         {loadError && (
@@ -241,17 +241,9 @@ const ModelInfo: React.FC = () => {
             { title: '数据等级', dataIndex: 'level', key: 'level', width: 100, render: (value: string, row) => <div><strong>{value}</strong><small>{row.dataLabel}</small></div> },
             { title: '状态', key: 'status', width: 120, render: (_value, row) => <Tag color={statusColor(row.model?.status)}>{row.model?.status ?? '待同步'}</Tag> },
             { title: '模型 ID', dataIndex: 'modelId', key: 'modelId', width: 210, render: (value: string) => <span className="model-list-id">{value}</span> },
-            { title: '算法', dataIndex: 'algorithm', key: 'algorithm', width: 110 },
-            { title: '策略合同', dataIndex: 'strategyId', key: 'strategyId', width: 190, render: (value: string) => <span className="model-list-code">{value}</span> },
             { title: 'IC 均值', key: 'icMean', width: 105, align: 'right', render: (_value, row) => decimal(metricNumber(parseMetrics(row.model?.metrics_json), 'icMean')) },
             { title: 'Rank IC', key: 'rankIcMean', width: 105, align: 'right', render: (_value, row) => decimal(metricNumber(parseMetrics(row.model?.metrics_json), 'rankIcMean')) },
-            { title: '有效 IC 日', key: 'validIcDays', width: 105, align: 'right', render: (_value, row) => metricNumber(parseMetrics(row.model?.metrics_json), 'validIcDays') ?? '-' },
-            { title: '训练样本', key: 'trainRows', width: 105, align: 'right', render: (_value, row) => metricNumber(parseMetrics(row.model?.metrics_json), 'trainRows') ?? '-' },
             { title: '回测毛收益率', key: 'grossReturn', width: 135, align: 'right', render: (_value, row) => percent(metricNumber(parseMetrics(backtestById.get(row.model ? modelIdOf(row.model) : row.modelId)?.metrics_json), 'grossReturn', 'gross_return', 'totalGrossReturn')) },
-            { title: '最大回撤', key: 'maxDrawdown', width: 110, align: 'right', render: (_value, row) => percent(metricNumber(parseMetrics(backtestById.get(row.model ? modelIdOf(row.model) : row.modelId)?.metrics_json), 'maxDrawdown', 'max_drawdown')) },
-            { title: '回测交易数', key: 'closedTrades', width: 105, align: 'right', render: (_value, row) => metricNumber(parseMetrics(backtestById.get(row.model ? modelIdOf(row.model) : row.modelId)?.metrics_json), 'closedTrades', 'closed_trades') ?? '-' },
-            { title: '真实毛收益', key: 'grossProfit', width: 135, align: 'right', render: (_value, row) => row.model ? money(row.model.gross_profit) : '-' },
-            { title: '更新时间', key: 'createdAt', width: 180, render: (_value, row) => row.model ? formatDateTime(row.model.created_at) : '-' },
             { title: '操作', key: 'action', width: 160, render: (_value, row) => {
               const model = row.model;
               if (!model) return <span className="model-list-action-disabled">-</span>;
@@ -271,7 +263,7 @@ const ModelInfo: React.FC = () => {
           ]}
           dataSource={modelRows}
           loading={loading}
-          scroll={{ x: 1850 }}
+          scroll={{ x: 880 }}
           pagination={false}
           locale={{ emptyText: <Empty description="暂无模型版本" /> }}
         />
@@ -289,6 +281,8 @@ const ModelInfo: React.FC = () => {
           locale={{ emptyText: <Empty description="暂无模型评估记录" /> }}
         />
       </section>
+
+      <ResearchRecords />
 
       <Drawer title="模型详情" open={selectedModel !== null} width={600} className="model-detail-drawer" onClose={() => setSelectedModel(null)}>
         {selectedModel && (

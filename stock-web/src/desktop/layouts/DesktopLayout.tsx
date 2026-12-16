@@ -47,7 +47,6 @@ const DEFAULT_MENU_ORDER = [
   '/historyOrders',
   '/tradeRecords',
   '/modelInfo',
-  '/researchRecords',
   '/commands',
   '/agentConversation',
   '/logs',
@@ -83,7 +82,7 @@ const normalizeMenuOrder = (value: unknown) => {
   if (!Array.isArray(value)) return DEFAULT_MENU_ORDER;
   const migrated = value.flatMap((key) => {
     if (key === '/orderRecords' || key === '/transactions') return ['/historyOrders', '/tradeRecords'];
-    if (key === '/modelOperations') return ['/modelInfo'];
+    if (key === '/modelOperations' || key === '/researchRecords') return ['/modelInfo'];
     return [key];
   });
   const valid = migrated.filter(
@@ -196,7 +195,6 @@ const DesktopLayout: React.FC = () => {
     { key: '/historyOrders', icon: <HistoryOutlined />, label: t('layout.historyOrders') },
     { key: '/tradeRecords', icon: <LineChartOutlined />, label: t('layout.tradeRecords') },
     { key: '/modelInfo', icon: <FundProjectionScreenOutlined />, label: t('layout.modelInfo') },
-    { key: '/researchRecords', icon: <FileTextOutlined />, label: '研究记录' },
     { key: '/commands', icon: <DesktopOutlined />, label: '命令中心' },
     { key: '/agentConversation', icon: <MessageOutlined />, label: t('layout.agentConversation') },
     { key: '/logs', icon: <FileTextOutlined />, label: t('layout.logs') },
@@ -297,7 +295,6 @@ const DesktopLayout: React.FC = () => {
     '/historyOrders': t('layout.pageTitles.historyOrders'),
     '/tradeRecords': t('layout.pageTitles.tradeRecords'),
     '/modelInfo': t('layout.pageTitles.modelInfo'),
-    '/researchRecords': '研究记录',
     '/commands': '命令中心',
     '/agentConversation': t('layout.pageTitles.agentConversation'),
     '/logs': t('layout.pageTitles.logs'),

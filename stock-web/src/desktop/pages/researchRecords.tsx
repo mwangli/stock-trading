@@ -6,7 +6,6 @@ import type { ColumnsType } from 'antd/es/table';
 import request from '@shared/utils/request';
 import { getApiErrorMessage, readApiData, type ApiResponse } from '@shared/utils/api';
 import { formatDateTime } from '@shared/utils/dateTime';
-import { usePageHeader } from '../layouts/PageHeaderContext';
 
 interface ResearchRecord {
   research_id: string;
@@ -51,7 +50,6 @@ const ResearchRecords: React.FC = () => {
   const [detailLoading, setDetailLoading] = useState(false);
   const [detailError, setDetailError] = useState<string | null>(null);
   const listRequest = useRef(0);
-  usePageHeader('查询研究结论、证据范围与历史回测摘要');
 
   const loadRecords = useCallback(async () => {
     const requestId = ++listRequest.current;
@@ -163,7 +161,7 @@ const ResearchRecords: React.FC = () => {
   const summary = detail?.summary ?? {};
 
   return (
-    <div className="app-page">
+    <div className="model-research-section">
       <Card className="surface-card" title="研究记录" extra={<><input ref={fileInput} type="file" accept="application/json,.json" hidden onChange={(event) => { const file = event.target.files?.[0]; event.target.value = ''; if (file) void prepareImport(file); }} /><Button loading={importing} onClick={() => fileInput.current?.click()}>导入研究摘要</Button></>}>
         <Space.Compact style={{ width: 'min(100%, 420px)', marginBottom: 16 }}>
           <Input
