@@ -6,6 +6,8 @@ import type { ColumnsType } from 'antd/es/table';
 import request from '@shared/utils/request';
 import type { ApiResponse } from '@shared/utils/api';
 import { formatDateTime } from '@shared/utils/dateTime';
+import { commandError, isRunning } from '@shared/commands/contracts';
+import { webCommandTransport } from '@shared/commands/webTransport';
 import { usePageHeader } from '../../layouts/PageHeaderContext';
 
 const { Text } = Typography;
@@ -151,14 +153,20 @@ const ModelInfo: React.FC = () => {
     setActivatingModelId(modelId);
     setLoadError(null);
     try {
-      const response = await request.post('/tasks', {
-        action: 'model-activate',
-        parameters: { model: modelId },
-      }) as unknown as ApiResponse<{ modelId: string }>;
-      if (!response?.success) throw new Error(response?.message || '激活失败');
+      const bytes = crypto.getRandomValues(new Uint8Array(16));
+      bytes[6] = (bytes[6] & 15) | 64;
+      bytes[8] = (bytes[8] & 63) | 128;
+      const value = Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('');
+      const requestId = `${value.slice(0, 8)}-${value.slice(8, 12)}-${value.slice(12, 16)}-${value.slice(16, 20)}-${value.slice(20)}`;
+      let run = await webCommandTransport.submit({ requestId, action: 'model-activate', parameters: { model: modelId } });
+      while (isRunning(run.status)) {
+        await new Promise((resolve) => window.setTimeout(resolve, 2500));
+        run = await webCommandTransport.run(run.runId);
+      }
+      if (run.status !== 'SUCCEEDED') throw new Error(run.error || `激活任务状态：${run.status}`);
       await loadOverview();
     } catch (error) {
-      setLoadError(error instanceof Error ? error.message : '激活请求失败');
+      setLoadError(`${commandError(error)}；请在命令中心核对任务结果`);
     } finally {
       setActivatingModelId(null);
     }
@@ -253,8 +261,8 @@ const ModelInfo: React.FC = () => {
               const activating = activatingModelId === row.modelId;
               return <>
                 <a className={ready ? 'model-list-action' : 'model-list-action-disabled'}
-                   onClick={() => ready && !activating && void activateModel(row.modelId)}
-                   aria-disabled={!ready || activating}>
+                   onClick={() => ready && !activatingModelId && void activateModel(row.modelId)}
+                   aria-disabled={!ready || !!activatingModelId}>
                   {activating ? '激活中…' : ready ? '激活' : '未就绪'}
                 </a>
                 <a className="model-list-action" style={{ marginLeft: 12 }} onClick={() => setSelectedModel(model)}>详情</a>
