@@ -1,4 +1,4 @@
-# AI_GENERATE_START-2
+# AI_GENERATE_START-3
 
 from __future__ import annotations
 
@@ -143,23 +143,25 @@ def _select(frame: pd.DataFrame, dates: pd.DatetimeIndex) -> pd.DataFrame:
     return frame.loc[frame.index.get_level_values("datetime").isin(dates)]
 
 
-def _probability(model: dict[str, Any], features: pd.DataFrame) -> pd.Series:
+def _probability(model: dict[str, Any], features: pd.DataFrame) -> tuple[pd.Series, pd.Series]:
     values = features.loc[:, model["feature_names"]]
     available = values.notna().any(axis=1)
-    result = pd.Series(np.nan, index=features.index, dtype=float)
+    raw_result = pd.Series(np.nan, index=features.index, dtype=float)
+    calibrated_result = pd.Series(np.nan, index=features.index, dtype=float)
     if available.any():
         classifier = model["classifier"]
         class_index = list(classifier.classes_).index(1)
         raw = classifier.predict_proba(values.loc[available])[:, class_index]
         logits = np.log(np.clip(raw, 1e-6, 1 - 1e-6) / np.clip(1 - raw, 1e-6, 1 - 1e-6))
-        result.loc[available] = model["calibrator"].predict_proba(logits.reshape(-1, 1))[:, 1]
-    return result
+        raw_result.loc[available] = raw
+        calibrated_result.loc[available] = model["calibrator"].predict_proba(logits.reshape(-1, 1))[:, 1]
+    return raw_result, calibrated_result
 
 
 def _predictions(model: dict[str, Any], features: pd.DataFrame) -> pd.DataFrame:
-    probability = _probability(model, features)
+    raw_probability, probability = _probability(model, features)
     rank = probability.groupby(level="datetime").rank(method="first", ascending=False).astype("Int64")
-    return pd.DataFrame({"p_up": probability, "score": 2 * probability - 1,
+    return pd.DataFrame({"p_up": probability, "raw_p_up": raw_probability, "score": 2 * probability - 1,
                          "model_rank": rank, "prediction_available": probability.notna()}, index=features.index)
 
 
@@ -290,6 +292,9 @@ def _fit_window(
     predictions = _predictions(model, test_features).join(labels.reindex(test_features.index))
     predictions["model_id"] = MODEL_ID
     metrics = _metrics(predictions, float(samples["train"].mean()))
+    metrics["rawProbabilityMetrics"] = _metrics(
+        predictions.assign(p_up=predictions["raw_p_up"]), float(samples["train"].mean())
+    )
     metrics.update({"modelId": MODEL_ID, "splits": model["splits"],
                     "universe": "prepared 股票范围内信号日收盘价有效的股票；不代表全市场",
                     "sampleSelection": {
@@ -400,4 +405,4 @@ def predict_direction(prepared_dir: Path, model_dir: Path, output_path: Path, si
     return predictions
 
 
-# AI_GENERATE_END-2
+# AI_GENERATE_END-3
