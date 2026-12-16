@@ -33,6 +33,10 @@ public class AuthInterceptor implements HandlerInterceptor {
             return reject(response, 401, "请先登录");
         }
         if (!READ_METHODS.contains(request.getMethod())) {
+            if (!"admin".equals(session.getAttribute(AuthController.USER_ATTRIBUTE))
+                    && !"/api/auth/logout".equals(request.getRequestURI())) {
+                return reject(response, 403, "没有操作权限");
+            }
             String expected = (String) session.getAttribute(AuthController.CSRF_ATTRIBUTE);
             String supplied = request.getHeader("X-CSRF-Token");
             if (expected == null || supplied == null || !MessageDigest.isEqual(

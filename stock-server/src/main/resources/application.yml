@@ -30,6 +30,7 @@ console:
   auth:
     username: ${CONSOLE_USERNAME:admin}
     password-hash: '${CONSOLE_PASSWORD_HASH:}'
+    local-auto-login: ${CONSOLE_LOCAL_AUTO_LOGIN:true}
   agent:
     enabled: ${AGENT_ENABLED:true}
     base-url: ${DEEPSEEK_BASE_URL:https://api.deepseek.com}
@@ -47,3 +48,14 @@ console:
     max-repair-rounds: ${GITHUB_MAX_REPAIR_ROUNDS:2}
     poll-interval-seconds: ${GITHUB_POLL_INTERVAL_SECONDS:10}
     workflow-timeout-minutes: ${GITHUB_WORKFLOW_TIMEOUT_MINUTES:45}
+---
+spring:
+  config:
+    activate:
+      on-profile: local
+    import: optional:file:./.env[.properties],optional:file:../.env[.properties]
+console:
+  core:
+    url: ${STOCK_CORE_URL:http://127.0.0.1:8765}
+server:
+  address: 127.0.0.1
