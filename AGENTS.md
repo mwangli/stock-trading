@@ -123,7 +123,7 @@ stock-trading4/
 - 部署环境凭据通过 GitHub `environment: production` 管理（`ACR_REGISTRY`、`ACR_USERNAME`、`ACR_PASSWORD`、`SERVER_HOST`、`SERVER_USER`、`SERVER_PASSWORD`、`SERVER_PORT`、`SERVER_FINGERPRINT`）。
 - 服务器侧部署流程由 `.github/script/deploy-images.sh` 驱动：备份 `.env` 和 SQLite → docker login ACR → 替换镜像 tag → `docker compose up -d --no-build --no-deps --wait` → 安装/更新 cron。
 - **禁止**在服务器上直接 `git pull` 或手动 `docker compose build`，代码仓库不在服务器上保留；所有变更必须通过 GitHub Actions 进入生产。
-- 紧急恢复：`/root/stock-trading/releases/<prev_sha>/previous/` 保留上一次的 `.env`、`docker-compose.yml` 和 `trading.db` 备份，可直接 `cp` 回退并 `docker compose up -d`。
+- 紧急恢复：每次部署的 `/root/stock-trading/releases/<sha>-<run_id>-<run_attempt>/previous/` 保留该次部署前的 `.env`、`docker-compose.yml` 和 `trading.db` 备份；历史部署可能仍使用 `<sha>/previous/`。可选择对应备份回退并 `docker compose up -d`。
 - 部署后容器仍从服务器挂载的 `.env` 读取运行参数（含券商凭据、激活模型等），镜像只带可执行文件，不含敏感信息。
 
 ## 模型激活流程

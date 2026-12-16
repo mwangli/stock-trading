@@ -143,11 +143,11 @@ jobs:
           port: ${{ vars.SERVER_PORT }}
           fingerprint: ${{ vars.SERVER_FINGERPRINT }}
           source: docker-compose.yml,.github/script/deploy-images.sh,.github/script/scheduler.sh,.github/config/stock-trading.cron
-          target: /root/stock-trading/releases/${{ github.sha }}
+          target: /root/stock-trading/releases/${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
       - name: Pull images, deploy and verify containers
         uses: appleboy/ssh-action@v1.2.5
         env:
-          RELEASE_SHA: ${{ github.sha }}
+          RELEASE_ID: ${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
           MODULES: ${{ github.event_name == 'workflow_dispatch' && inputs.modules || 'all' }}
           RELEASE_WEB_IMAGE: ${{ format('{0}/{1}/{2}:{3}', vars.ACR_REGISTRY, vars.ACR_NAMESPACE, vars.FRONTEND_IMAGE_NAME, github.sha) }}
           RELEASE_SERVER_IMAGE: ${{ format('{0}/{1}/{2}:{3}', vars.ACR_REGISTRY, vars.ACR_NAMESPACE, vars.BACKEND_IMAGE_NAME, github.sha) }}
@@ -162,12 +162,12 @@ jobs:
           port: ${{ vars.SERVER_PORT }}
           fingerprint: ${{ vars.SERVER_FINGERPRINT }}
           command_timeout: 30m
-          envs: RELEASE_SHA,MODULES,RELEASE_WEB_IMAGE,RELEASE_SERVER_IMAGE,RELEASE_CORE_IMAGE,ACR_REGISTRY,ACR_USERNAME,ACR_PASSWORD
+          envs: RELEASE_ID,MODULES,RELEASE_WEB_IMAGE,RELEASE_SERVER_IMAGE,RELEASE_CORE_IMAGE,ACR_REGISTRY,ACR_USERNAME,ACR_PASSWORD
           script: |
             set -eu
             export DOCKER_CONFIG="$(mktemp -d)"
             trap 'rm -rf "$DOCKER_CONFIG"' EXIT
             printf '%s' "$ACR_PASSWORD" | docker login "$ACR_REGISTRY" --username "$ACR_USERNAME" --password-stdin
             root="$HOME/stock-trading"
-            release="$root/releases/$RELEASE_SHA"
+            release="$root/releases/$RELEASE_ID"
             bash "$release/.github/script/deploy-images.sh" "$root" "$release" "$MODULES"
