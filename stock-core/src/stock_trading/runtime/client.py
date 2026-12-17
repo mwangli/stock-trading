@@ -1,10 +1,12 @@
-# AI_GENERATE_START-
+# AI_GENERATE_START--
 
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import os
+import sys
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 from uuid import uuid4
@@ -45,4 +47,9 @@ def submit_legacy(arguments: list[str]) -> None:
         print(json.dumps({"requestId": payload["requestId"], "message": "提交结果不确定，请按 requestId 查询，勿自动重新下单"}, ensure_ascii=False))
         raise SystemExit(1) from None
 
-# AI_GENERATE_END-
+if __name__ == "__main__":
+    with contextlib.redirect_stdout(sys.stderr):
+        submit_legacy(sys.argv[1:])
+
+
+# AI_GENERATE_END--

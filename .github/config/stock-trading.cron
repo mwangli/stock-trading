@@ -13,10 +13,10 @@ SCHEDULER=__PROJECT_DIR__/config/scheduler.sh
 
 # After-close data readiness checks precede next-trading-day ranking.
 # If a provider is late, report failure; never reuse a stale execution-date signal.
-10 16 * * 1-5 "$SCHEDULER" run "stock after-close"
+10 16 * * 1-5 "$SCHEDULER" run "python -m stock_trading.runtime.client after-close"
 
 # Historical orders and model review
-20 20 * * 1-5 "$SCHEDULER" run "stock order-review"
+20 20 * * 1-5 "$SCHEDULER" run "python -m stock_trading.runtime.client order-review"
 
 # Weekly cleanup; the application log rotates daily by date on its own.
 0 3 * * 0 "$SCHEDULER" run "stock system-clean"
