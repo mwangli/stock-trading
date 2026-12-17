@@ -46,6 +46,16 @@ public class MarketController {
                 keyword, page, pageSize, minPrice, maxPrice, permissionScope, permissionStatus));
     }
 
+    /**
+     * 返回行情数据质量摘要.
+     *
+     * @return 数据质量响应.
+     */
+    @GetMapping("/data-quality")
+    public ApiResponse<Map<String, Object>> dataQuality() {
+        return ApiResponse.ok(market.dataQuality());
+    }
+
     @GetMapping("/bars")
     public ApiResponse<List<Map<String, Object>>> bars(
             @RequestParam String code,

@@ -5,7 +5,12 @@ package com.stock.console.market;
 import com.stock.console.config.ConsoleProperties;
 import org.springframework.stereotype.Repository;
 
+import java.io.BufferedReader;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.InputStreamReader;
 import java.math.BigDecimal;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.sql.Connection;
@@ -13,6 +18,10 @@ import java.sql.DriverManager;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.time.LocalDate;
+import java.time.LocalTime;
+import java.time.ZoneId;
+import java.time.ZonedDateTime;
+import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -310,6 +319,164 @@ public class MarketRepository {
         } catch (Exception exception) {
             throw new IllegalStateException("股票信息查询失败", exception);
         }
+    }
+
+    /**
+     * 查询行情覆盖与当前模型排名日期.
+     * 使用随包交易日历确定参考日，无法确定时覆盖数量保持未知.
+     *
+     * @return 数据质量摘要，未知字段为空.
+     */
+    public Map<String, Object> dataQuality() {
+        Map<String, Object> result = new LinkedHashMap<>();
+        for (String key : List.of("referenceDate", "dailyLatestDate", "rankingDate", "executionDate",
+                "modelId", "stockSnapshotDate", "expectedCount", "availableCount", "missingCount")) {
+            result.put(key, null);
+        }
+        LocalDate reference = qualityReferenceDate();
+        result.put("referenceDate", reference == null ? null : reference.toString());
+        String instruments = basicSource();
+        try (Connection connection = open()) {
+            String daily = qualityDailySource();
+            if (daily != null) {
+                try (PreparedStatement statement = connection.prepareStatement(
+                        "SELECT max(CAST(trade_date AS DATE)) AS latest_date "
+                                + "FROM read_parquet(?, hive_partitioning = true)")) {
+                    statement.setString(1, daily);
+                    result.put("dailyLatestDate", dateString(rows(statement).get(0).get("latest_date")));
+                }
+            }
+            if (instruments != null) {
+                try (PreparedStatement statement = connection.prepareStatement(
+                        "SELECT max(CAST(snapshot_date AS DATE)) AS snapshot_date FROM read_parquet(?)")) {
+                    statement.setString(1, instruments);
+                    result.put("stockSnapshotDate", dateString(rows(statement).get(0).get("snapshot_date")));
+                }
+            }
+            if (daily != null && instruments != null && reference != null
+                    && result.get("stockSnapshotDate") != null
+                    && !LocalDate.parse((String) result.get("stockSnapshotDate")).isBefore(reference)) {
+                String sql = """
+                        WITH expected AS (
+                            SELECT DISTINCT code FROM read_parquet(?)
+                            WHERE security_type = '1' AND code IS NOT NULL AND code <> ''
+                              AND (ipo_date IS NULL OR CAST(ipo_date AS DATE) <= CAST(? AS DATE))
+                              AND (out_date IS NULL OR CAST(out_date AS DATE) >= CAST(? AS DATE))
+                        ), available AS (
+                            SELECT DISTINCT code FROM read_parquet(?, hive_partitioning = true)
+                            WHERE CAST(trade_date AS DATE) = CAST(? AS DATE)
+                        )
+                        SELECT count(*) AS expected_count, count(available.code) AS available_count
+                        FROM expected LEFT JOIN available ON expected.code = available.code
+                        """;
+                try (PreparedStatement statement = connection.prepareStatement(sql)) {
+                    statement.setString(1, instruments);
+                    statement.setString(2, reference.toString());
+                    statement.setString(3, reference.toString());
+                    statement.setString(4, daily);
+                    statement.setString(5, reference.toString());
+                    Map<String, Object> counts = rows(statement).get(0);
+                    long expected = ((Number) counts.get("expected_count")).longValue();
+                    long available = ((Number) counts.get("available_count")).longValue();
+                    result.put("expectedCount", expected);
+                    result.put("availableCount", available);
+                    result.put("missingCount", expected - available);
+                }
+            }
+            if (Files.isRegularFile(properties.tradingDb())) {
+                String path = properties.tradingDb().toAbsolutePath().normalize().toString()
+                        .replace('\\', '/').replace("'", "''");
+                try (var statement = connection.createStatement()) {
+                    statement.execute("ATTACH '" + path + "' AS trading (TYPE sqlite, READ_ONLY)");
+                }
+                try (PreparedStatement statement = connection.prepareStatement(ACTIVE_MODEL_METADATA_SQL)) {
+                    Map<String, Object> metadata = rows(statement).get(0);
+                    result.put("modelId", metadata.get("model_id"));
+                    result.put("rankingDate", metadata.get("prediction_date"));
+                    result.put("executionDate", metadata.get("execution_date"));
+                }
+            }
+            return result;
+        } catch (Exception exception) {
+            throw new IllegalStateException("数据质量查询失败", exception);
+        }
+    }
+
+    /**
+     * 按上海时间和随包交易日历确定最近已完成交易日.
+     *
+     * @return 参考日期，日历缺失或无效时为空.
+     */
+    private LocalDate qualityReferenceDate() {
+        ZonedDateTime now = ZonedDateTime.now(ZoneId.of("Asia/Shanghai"));
+        LocalDate cutoff = now.toLocalDate();
+        if (now.toLocalTime().isBefore(LocalTime.of(16, 0))) {
+            cutoff = cutoff.minusDays(1);
+        }
+        InputStream input = MarketRepository.class.getResourceAsStream("/trade_dates.txt");
+        if (input == null) {
+            return null;
+        }
+        try (BufferedReader reader = new BufferedReader(new InputStreamReader(input, StandardCharsets.UTF_8))) {
+            LocalDate previous = null;
+            LocalDate latest = null;
+            boolean hasCutoffYear = false;
+            String line;
+            while ((line = reader.readLine()) != null) {
+                if (line.isBlank()) {
+                    continue;
+                }
+                LocalDate date = LocalDate.parse(line.trim());
+                if (previous != null && !date.isAfter(previous)) {
+                    return null;
+                }
+                previous = date;
+                if (date.getYear() == cutoff.getYear()) {
+                    hasCutoffYear = true;
+                }
+                if (!date.isAfter(cutoff)) {
+                    latest = date;
+                }
+            }
+            if (!hasCutoffYear || latest == null || latest.getYear() < cutoff.getYear() - 1) {
+                return null;
+            }
+            return latest;
+        } catch (IOException | DateTimeParseException exception) {
+            return null;
+        }
+    }
+
+    /**
+     * 确认日线目录中至少存在一个分区文件.
+     *
+     * @return 日线通配路径，不存在文件时为空.
+     * @throws Exception 目录读取失败.
+     */
+    private String qualityDailySource() throws Exception {
+        String source = dailySource();
+        if (source == null) {
+            return null;
+        }
+        Path directory = Path.of(source).getParent().getParent();
+        try (var partitions = Files.newDirectoryStream(directory, "code=*")) {
+            for (Path partition : partitions) {
+                if (Files.isRegularFile(partition.resolve("bars.parquet"))) {
+                    return source;
+                }
+            }
+        }
+        return null;
+    }
+
+    /**
+     * 将查询日期转换为接口字符串.
+     *
+     * @param value 查询日期.
+     * @return 日期字符串，未知时为空.
+     */
+    private String dateString(Object value) {
+        return value == null ? null : value.toString();
     }
 
     /**

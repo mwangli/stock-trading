@@ -6,6 +6,7 @@ WORKDIR /workspace
 COPY pom.xml ./pom.xml
 COPY stock-server/pom.xml ./stock-server/pom.xml
 COPY stock-server/src/ ./stock-server/src/
+COPY stock-core/src/stock_trading/trade_dates.txt ./stock-core/src/stock_trading/trade_dates.txt
 RUN mvn -B -DskipTests -f stock-server/pom.xml package
 
 FROM eclipse-temurin:17-jre-jammy
