@@ -1,16 +1,13 @@
-# AI_GENERATE_START-4
+# AI_GENERATE_START-3
 
 from __future__ import annotations
 
 import hashlib
 import json
 import pickle
-from collections.abc import Iterator
-from contextlib import contextmanager
 from datetime import date
 from pathlib import Path
-from threading import Event, Thread
-from time import perf_counter, process_time
+from time import perf_counter
 from typing import Any
 
 import numpy as np
@@ -29,7 +26,7 @@ MODEL_ID = "L1_daily_direction_LightGBM"
 
 def _load_features(
     prepared_dir: Path, start: date, end: date, *,
-    sample_size: int | None = None, qlib_workers: int = 2, report_progress: bool = False,
+    sample_size: int | None = None, qlib_workers: int = 2,
 ) -> tuple[pd.DataFrame, pd.DatetimeIndex]:
     prepared_calendar = pd.DatetimeIndex(pd.to_datetime(
         (prepared_dir / "calendars/day.txt").read_text(encoding="utf-8").splitlines()
@@ -84,25 +81,8 @@ def _load_features(
     names.extend(field.upper() for field in BASIC_FEATURE_FIELDS)
     qlib.init(provider_uri=str(prepared_dir), region=REG_CN, kernels=qlib_workers,
               expression_cache=None, dataset_cache=None)
-    if report_progress:
-        instruments = sorted(spans)
-        frames = []
-        for offset in range(0, len(instruments), 100):
-            batch = instruments[offset:offset + 100]
-            details = {"completedInstruments": offset, "totalInstruments": len(instruments),
-                       "batchSize": len(batch), "firstInstrument": batch[0], "lastInstrument": batch[-1]}
-            _progress("features_batch", "start", **details)
-            started = perf_counter()
-            with _heartbeat("features_batch", **details):
-                block = D.features({instrument: spans[instrument] for instrument in batch}, fields + ["$close"],
-                                   start_time=pd.Timestamp(start), end_time=pd.Timestamp(end), freq="day", disk_cache=0)
-            frames.append(block)
-            _progress("features_batch", "done", **{**details, "completedInstruments": offset + len(batch)},
-                      seconds=round(perf_counter() - started, 3), rows=len(block))
-        frame = pd.concat(frames)
-    else:
-        frame = D.features(spans, fields + ["$close"], start_time=pd.Timestamp(start),
-                           end_time=pd.Timestamp(end), freq="day", disk_cache=0)
+    frame = D.features(spans, fields + ["$close"], start_time=pd.Timestamp(start),
+                       end_time=pd.Timestamp(end), freq="day", disk_cache=0)
     frame.columns = names + ["__signal_close"]
     features = _retain_signal_features(frame, names)
     if features.empty:
@@ -115,8 +95,7 @@ def _labels(features: pd.DataFrame, calendar: pd.DatetimeIndex, market_dir: Path
     store = ParquetMarketStore(market_dir)
     target_days = pd.Series(calendar, index=calendar).shift(-1)
     groups = []
-    total_instruments = features.index.get_level_values("instrument").nunique()
-    for index, (instrument, group) in enumerate(features.groupby(level="instrument", sort=False), 1):
+    for instrument, group in features.groupby(level="instrument", sort=False):
         code = to_market_code(instrument)
         dates = pd.DatetimeIndex(group.index.get_level_values("datetime"))
         daily_path = market_dir / f"raw/daily/code={code}/bars.parquet"
@@ -147,8 +126,6 @@ def _labels(features: pd.DataFrame, calendar: pd.DatetimeIndex, market_dir: Path
         block = pd.DataFrame({"target_date": target_days, "label": target, "label_status": status}).reindex(dates)
         block.index = group.index
         groups.append(block)
-        if index % 50 == 0 or index == total_instruments:
-            _progress("labels", "progress", completedInstruments=index, totalInstruments=total_instruments)
     return pd.concat(groups).sort_index()
 
 
@@ -260,26 +237,6 @@ def _progress(stage: str, state: str, **details: Any) -> None:
     print(json.dumps({"stage": stage, "state": state, **details}, ensure_ascii=False), flush=True)
 
 
-@contextmanager
-def _heartbeat(stage: str, **details: Any) -> Iterator[None]:
-    stop = Event()
-    started = perf_counter()
-    cpu_started = process_time()
-
-    def report() -> None:
-        while not stop.wait(30):
-            _progress(stage, "heartbeat", **details, elapsedSeconds=round(perf_counter() - started, 3),
-                      parentCpuSeconds=round(process_time() - cpu_started, 3), progressKnown=False)
-
-    thread = Thread(target=report, daemon=True)
-    thread.start()
-    try:
-        yield
-    finally:
-        stop.set()
-        thread.join()
-
-
 def _fit_window(
     features: pd.DataFrame, labels: pd.DataFrame, calendar: pd.DatetimeIndex,
     output_dir: Path, start: date, end: date, *, train_threads: int,
@@ -310,25 +267,19 @@ def _fit_window(
         objective="binary", metric="binary_logloss", n_jobs=train_threads,
         random_state=20261030, verbosity=-1, **dict(spec.algorithm_parameters),
     )
-    def report_iteration(env: Any) -> None:
-        if (env.iteration + 1) % 20 == 0:
-            _progress("training", "progress", window=window, iteration=env.iteration + 1)
-
-    with _heartbeat("training", window=window):
-        classifier.fit(
-            features.loc[samples["train"].index], samples["train"].astype(int),
-            eval_set=[(features.loc[samples["early"].index], samples["early"].astype(int))],
-            eval_metric="binary_logloss",
-            callbacks=[lgb.early_stopping(EARLY_STOPPING_ROUNDS, verbose=False), report_iteration],
-        )
+    classifier.fit(
+        features.loc[samples["train"].index], samples["train"].astype(int),
+        eval_set=[(features.loc[samples["early"].index], samples["early"].astype(int))],
+        eval_metric="binary_logloss",
+        callbacks=[lgb.early_stopping(EARLY_STOPPING_ROUNDS, verbose=False)],
+    )
     training_seconds = perf_counter() - started
     _progress("training", "done", window=window, seconds=round(training_seconds, 3))
     _progress("calibration", "start", window=window, rows=len(samples["calibration"]))
     started = perf_counter()
-    with _heartbeat("calibration", window=window):
-        calibration = classifier.predict_proba(features.loc[samples["calibration"].index])[:, list(classifier.classes_).index(1)]
-        logits = np.log(np.clip(calibration, 1e-6, 1 - 1e-6) / np.clip(1 - calibration, 1e-6, 1 - 1e-6))
-        calibrator = LogisticRegression(random_state=20261212, C=1e6).fit(logits.reshape(-1, 1), samples["calibration"].astype(int))
+    calibration = classifier.predict_proba(features.loc[samples["calibration"].index])[:, list(classifier.classes_).index(1)]
+    logits = np.log(np.clip(calibration, 1e-6, 1 - 1e-6) / np.clip(1 - calibration, 1e-6, 1 - 1e-6))
+    calibrator = LogisticRegression(random_state=20261212, C=1e6).fit(logits.reshape(-1, 1), samples["calibration"].astype(int))
     calibration_seconds = perf_counter() - started
     _progress("calibration", "done", window=window, seconds=round(calibration_seconds, 3))
     model = {"model_id": MODEL_ID, "classifier": classifier, "calibrator": calibrator,
@@ -337,14 +288,13 @@ def _fit_window(
              "splits": {key: {"start": str(days[0].date()), "end": str(days[-1].date())} for key, days in splits.items()}}
     _progress("evaluation", "start", window=window)
     started = perf_counter()
-    with _heartbeat("evaluation", window=window):
-        test_features = _select(features, splits["test"])
-        predictions = _predictions(model, test_features).join(labels.reindex(test_features.index))
-        predictions["model_id"] = MODEL_ID
-        metrics = _metrics(predictions, float(samples["train"].mean()))
-        metrics["rawProbabilityMetrics"] = _metrics(
-            predictions.assign(p_up=predictions["raw_p_up"]), float(samples["train"].mean())
-        )
+    test_features = _select(features, splits["test"])
+    predictions = _predictions(model, test_features).join(labels.reindex(test_features.index))
+    predictions["model_id"] = MODEL_ID
+    metrics = _metrics(predictions, float(samples["train"].mean()))
+    metrics["rawProbabilityMetrics"] = _metrics(
+        predictions.assign(p_up=predictions["raw_p_up"]), float(samples["train"].mean())
+    )
     metrics.update({"modelId": MODEL_ID, "splits": model["splits"],
                     "universe": "prepared 股票范围内信号日收盘价有效的股票；不代表全市场",
                     "sampleSelection": {
@@ -358,15 +308,14 @@ def _fit_window(
                     "probabilityCondition": model["conditional_probability"],
                     "parameters": {"qlibWorkers": qlib_workers, "trainThreads": train_threads},
                     "researchOnly": True})
-    with _heartbeat("artifact_write", window=window):
-        output_dir.mkdir(parents=True)
-        with (output_dir / "model.pkl").open("wb") as stream:
-            pickle.dump(model, stream, protocol=pickle.HIGHEST_PROTOCOL)
-        predictions.reset_index().to_parquet(output_dir / "test_predictions.parquet", index=False)
-        metrics["timingsSeconds"] = {**shared_timings, "training": training_seconds,
-                                     "calibration": calibration_seconds,
-                                     "evaluationAndArtifactWrite": perf_counter() - started}
-        (output_dir / "metrics.json").write_text(json.dumps(metrics, ensure_ascii=False, indent=2, allow_nan=False), encoding="utf-8")
+    output_dir.mkdir(parents=True)
+    with (output_dir / "model.pkl").open("wb") as stream:
+        pickle.dump(model, stream, protocol=pickle.HIGHEST_PROTOCOL)
+    predictions.reset_index().to_parquet(output_dir / "test_predictions.parquet", index=False)
+    metrics["timingsSeconds"] = {**shared_timings, "training": training_seconds,
+                                 "calibration": calibration_seconds,
+                                 "evaluationAndArtifactWrite": perf_counter() - started}
+    (output_dir / "metrics.json").write_text(json.dumps(metrics, ensure_ascii=False, indent=2, allow_nan=False), encoding="utf-8")
     _progress("evaluation", "done", window=window, seconds=round(perf_counter() - started, 3),
               artifactPath=str(output_dir), evaluatedRows=metrics["evaluatedRows"],
               accuracy=metrics.get("accuracy"), baselineBrier=metrics.get("baselineBrier"), brier=metrics.get("brier"))
@@ -389,9 +338,7 @@ def run_direction_windows(
     start, end = min(window[0] for window in windows), max(window[1] for window in windows)
     _progress("features", "start", start=str(start), end=str(end), sampleSize=sample_size, qlibWorkers=qlib_workers)
     started = perf_counter()
-    with _heartbeat("features", qlibWorkers=qlib_workers):
-        features, calendar = _load_features(prepared_dir, start, end, sample_size=sample_size,
-                                            qlib_workers=qlib_workers, report_progress=True)
+    features, calendar = _load_features(prepared_dir, start, end, sample_size=sample_size, qlib_workers=qlib_workers)
     feature_seconds = perf_counter() - started
     _progress("features", "done", seconds=round(feature_seconds, 3), rows=len(features), columns=len(features.columns))
     splits = [_split(calendar, first, last) for first, last in windows]
@@ -400,8 +347,7 @@ def run_direction_windows(
             raise ValueError("滚动窗口的测试期必须按顺序且不能重叠")
     _progress("labels", "start", instruments=len(features.attrs["sampleInstruments"]))
     started = perf_counter()
-    with _heartbeat("labels"):
-        labels = _labels(features, calendar, market_dir)
+    labels = _labels(features, calendar, market_dir)
     label_seconds = perf_counter() - started
     _progress("labels", "done", seconds=round(label_seconds, 3), rows=len(labels))
     output_dir.mkdir(parents=True)
@@ -425,15 +371,12 @@ def run_direction_study(prepared_dir: Path, market_dir: Path, output_dir: Path,
         raise ValueError("Qlib worker 必须为 1 或 2，LightGBM 线程必须为 2、4 或 8")
     _progress("features", "start", start=str(start), end=str(end), sampleSize=sample_size, qlibWorkers=qlib_workers)
     started = perf_counter()
-    with _heartbeat("features", qlibWorkers=qlib_workers):
-        features, calendar = _load_features(prepared_dir, start, end, sample_size=sample_size,
-                                            qlib_workers=qlib_workers, report_progress=True)
+    features, calendar = _load_features(prepared_dir, start, end, sample_size=sample_size, qlib_workers=qlib_workers)
     feature_seconds = perf_counter() - started
     _progress("features", "done", seconds=round(feature_seconds, 3), rows=len(features), columns=len(features.columns))
     _progress("labels", "start", instruments=len(features.attrs["sampleInstruments"]))
     started = perf_counter()
-    with _heartbeat("labels"):
-        labels = _labels(features, calendar, market_dir)
+    labels = _labels(features, calendar, market_dir)
     label_seconds = perf_counter() - started
     _progress("labels", "done", seconds=round(label_seconds, 3), rows=len(labels))
     return _fit_window(features, labels, calendar, output_dir, start, end, train_threads=train_threads,
@@ -462,4 +405,4 @@ def predict_direction(prepared_dir: Path, model_dir: Path, output_path: Path, si
     return predictions
 
 
-# AI_GENERATE_END-4
+# AI_GENERATE_END-3

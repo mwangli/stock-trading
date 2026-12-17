@@ -7,6 +7,7 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
+import java.math.BigDecimal;
 import java.util.List;
 import java.util.Map;
 
@@ -36,8 +37,13 @@ public class MarketController {
     public ApiResponse<Map<String, Object>> activeInstruments(
             @RequestParam(defaultValue = "") String keyword,
             @RequestParam(defaultValue = "1") int page,
-            @RequestParam(defaultValue = "10") int pageSize) {
-        return ApiResponse.ok(market.activeInstruments(keyword, page, pageSize));
+            @RequestParam(defaultValue = "10") int pageSize,
+            @RequestParam(required = false) BigDecimal minPrice,
+            @RequestParam(required = false) BigDecimal maxPrice,
+            @RequestParam(required = false) String permissionScope,
+            @RequestParam(required = false) String permissionStatus) {
+        return ApiResponse.ok(market.activeInstruments(
+                keyword, page, pageSize, minPrice, maxPrice, permissionScope, permissionStatus));
     }
 
     @GetMapping("/bars")

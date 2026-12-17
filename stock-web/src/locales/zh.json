@@ -143,7 +143,29 @@
     "subtitle": "查看当前可交易股票及最新日线行情",
     "tableTitle": "当前有效股票",
     "searchPlaceholder": "搜索股票代码或名称",
-    "snapshot": "数据日期 {{date}}",
+    "snapshot": "行情数据日期 {{date}}",
+    "rankingDate": "排名日期 {{date}}",
+    "executionDate": "执行日期 {{date}}",
+    "modelId": "模型 {{model}}",
+    "noRanking": "无排名",
+    "minPrice": "最低收盘价",
+    "maxPrice": "最高收盘价",
+    "allScopes": "全部板块",
+    "allStatuses": "全部权限",
+    "reset": "重置",
+    "priceError": "请输入非负价格，且最低价不能高于最高价。",
+    "scope": {
+      "SH_MAIN": "沪市主板",
+      "SZ_MAIN": "深市主板",
+      "SH_STAR": "科创板",
+      "SZ_GEM": "创业板",
+      "UNKNOWN": "未知"
+    },
+    "status": {
+      "ALLOWED": "允许",
+      "DENIED": "不允许",
+      "UNKNOWN": "未知"
+    },
     "total": "共 {{total}} 条",
     "empty": "暂无有效股票信息",
     "loadError": "股票信息读取失败",
@@ -151,11 +173,14 @@
       "code": "股票代码",
       "name": "股票名称",
       "market": "市场",
-      "price": "现价",
+      "stableRank": "执行前排名",
+      "permissionScope": "板块分类",
+      "permissionStatus": "交易权限",
+      "price": "最新收盘价",
       "changePercent": "涨跌幅",
       "volume": "成交量",
       "amount": "成交额",
-      "updateTime": "更新时间"
+      "updateTime": "行情日期"
     }
   },
   "marketPage": {

@@ -5,6 +5,7 @@ package com.stock.console.market;
 import com.stock.console.config.ConsoleProperties;
 import org.springframework.stereotype.Repository;
 
+import java.math.BigDecimal;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.sql.Connection;
@@ -30,6 +31,23 @@ public class MarketRepository {
     private static final String BASIC_HISTORY_PATTERN = "derived/basic/code=*/indicators.parquet";
     private static final String LEGACY_DAILY_BASIC_PATTERN = "daily_basic/trade_date=*/indicators.parquet";
     private static final String TRADING_CALENDAR_PATTERN = DAILY_PATTERN;
+    private static final String ACTIVE_MODEL_METADATA_SQL = """
+            SELECT runtime.model_id, latest.prediction_date, latest.execution_date
+            FROM (SELECT 1 AS singleton) AS one
+            LEFT JOIN trading.runtime_model AS runtime ON runtime.singleton = one.singleton
+            LEFT JOIN trading.model_version AS version
+                ON version.model_id = runtime.model_id AND version.artifact_hash = runtime.artifact_hash
+            LEFT JOIN LATERAL (
+                SELECT prediction_date, execution_date
+                FROM trading.prediction_rank AS prediction
+                WHERE prediction.model_version_id = version.id
+                  AND prediction.ranking_contract_version = 'full-cross-sectional-rank-v1'
+                  AND prediction.contract_version = 'full-cross-sectional-rank-v4'
+                  AND prediction.execution_date IS NOT NULL AND prediction.execution_date <> ''
+                ORDER BY prediction_date DESC, execution_date DESC
+                LIMIT 1
+            ) AS latest ON true
+            """;
     private final ConsoleProperties properties;
     private volatile String latestDailyDateSource;
     private volatile long latestDailyDateModified = Long.MIN_VALUE;
@@ -157,103 +175,140 @@ public class MarketRepository {
     }
 
     /**
-     * 分页查询当前可交易股票，并在接口结果中补充成交量和成交额的万亿单位展示值。
+     * 按最新全市场日线、逐股权限和当前模型排名筛选股票并分页.
      *
-     * @param keyword 股票代码或名称关键字
-     * @param page 页码，从一开始
-     * @param pageSize 每页数量
-     * @return 包含原始数值和格式化展示值的股票分页数据
+     * @param keyword 股票代码或名称关键字.
+     * @param page 从一开始的页码.
+     * @param pageSize 每页数量.
+     * @param minPrice 收盘价下限，允许为空.
+     * @param maxPrice 收盘价上限，允许为空.
+     * @param permissionScope 权限范围，允许为空.
+     * @param permissionStatus 逐股权限状态，允许为空.
+     * @return 股票分页及行情、模型日期信息.
      */
-    public Map<String, Object> activeInstruments(String keyword, int page, int pageSize) {
-        String instruments = basicSource();
-        Optional<String> latest = latestDailyDate();
-        if (instruments == null || latest.isEmpty()) {
-            return emptyInstrumentPage(page, pageSize, null);
+    public Map<String, Object> activeInstruments(String keyword, int page, int pageSize,
+            BigDecimal minPrice, BigDecimal maxPrice, String permissionScope, String permissionStatus) {
+        if (page < 1 || pageSize < 1 || pageSize > 100) {
+            throw new IllegalArgumentException("分页参数无效");
         }
+        if ((minPrice != null && minPrice.signum() < 0) || (maxPrice != null && maxPrice.signum() < 0)
+                || (minPrice != null && maxPrice != null && minPrice.compareTo(maxPrice) > 0)) {
+            throw new IllegalArgumentException("价格范围无效");
+        }
+        String scope = permissionScope == null ? "" : permissionScope.trim().toUpperCase(java.util.Locale.ROOT);
+        String status = permissionStatus == null ? "" : permissionStatus.trim().toUpperCase(java.util.Locale.ROOT);
+        if (!List.of("", "SH_MAIN", "SH_STAR", "SZ_MAIN", "SZ_GEM", "UNKNOWN").contains(scope)
+                || !List.of("", "ALLOWED", "DENIED", "UNKNOWN").contains(status)) {
+            throw new IllegalArgumentException("权限筛选参数无效");
+        }
+        String value = keyword == null ? "" : keyword.trim();
+        String instruments = basicSource();
         String daily = dailySource();
         String dailyBasic = basicHistorySource();
-        if (daily == null || dailyBasic == null) {
-            return emptyInstrumentPage(page, pageSize, latest.get());
-        }
-
-        int normalizedPage = Math.max(1, page);
-        int normalizedPageSize = Math.max(1, Math.min(pageSize, 100));
-        int offset = (normalizedPage - 1) * normalizedPageSize;
-        String value = keyword == null ? "" : keyword.trim();
-        // 总数只依赖股票目录和最新日线，避免为分页计数再次读取指标文件。
-        String countFilter = """
-                FROM read_parquet(?) AS instruments
-                INNER JOIN read_parquet(?, hive_partitioning = true) AS bars
-                    ON bars.code = instruments.code AND CAST(bars.trade_date AS DATE) = CAST(? AS DATE)
-                WHERE instruments.security_type = '1'
-                  AND coalesce(instruments.status, '') IN ('', '1')
-                  AND coalesce(instruments.trade_status, '') IN ('', '1')
-                  AND (? = '' OR instruments.code ILIKE ? OR instruments.code_name ILIKE ?)
-                """;
-        String countSql = "SELECT count(*) AS total " + countFilter;
-        String dataSql = """
-                WITH selected_instruments AS MATERIALIZED (
-                    SELECT snapshot_date, ipo_date, code, code_name, market_category
-                    FROM read_parquet(?) AS instruments
-                    WHERE instruments.security_type = '1'
-                      AND coalesce(instruments.status, '') IN ('', '1')
-                      AND coalesce(instruments.trade_status, '') IN ('', '1')
-                      AND (? = '' OR instruments.code ILIKE ? OR instruments.code_name ILIKE ?)
-                    ORDER BY instruments.code
-                    LIMIT ? OFFSET ?
-                )
-                SELECT instruments.snapshot_date AS as_of_date,
-                       instruments.ipo_date AS listed_date,
-                       instruments.code,
-                       instruments.code_name AS name,
-                       CASE WHEN lower(instruments.code) LIKE 'sh.%' THEN 'SH' ELSE 'SZ' END AS market,
-                       instruments.market_category,
-                       bars.trade_date AS update_time, bars.close AS price,
-                       bars.close - bars.preclose AS change_amount,
-                       CASE WHEN bars.preclose IS NULL OR bars.preclose = 0 THEN NULL
-                            ELSE (bars.close - bars.preclose) / bars.preclose * 100 END AS change_percent,
-                       bars.volume,
-                       bars.amount,
-                       CASE WHEN bars.volume IS NULL THEN '-'
-                            WHEN abs(bars.volume) >= 100000000 THEN printf('%.2f亿', bars.volume / 100000000.0)
-                            WHEN abs(bars.volume) >= 10000 THEN printf('%.2f万', bars.volume / 10000.0)
-                            ELSE printf('%.0f', bars.volume) END AS volume_display,
-                       CASE WHEN bars.amount IS NULL THEN '-'
-                            WHEN abs(bars.amount) >= 100000000 THEN printf('¥%.2f亿', bars.amount / 100000000.0)
-                            WHEN abs(bars.amount) >= 10000 THEN printf('¥%.2f万', bars.amount / 10000.0)
-                            ELSE printf('¥%.2f', bars.amount) END AS amount_display,
-                       indicators.turnover_rate,
-                       indicators.volume_ratio,
-                       NULL AS total_market_value,
-                       indicators.circulating_market_value
-                FROM selected_instruments AS instruments
-                INNER JOIN read_parquet(?, hive_partitioning = true) AS bars
-                    ON bars.code = instruments.code AND CAST(bars.trade_date AS DATE) = CAST(? AS DATE)
-                LEFT JOIN read_parquet(?, hive_partitioning = true) AS indicators
-                    ON indicators.code = instruments.code AND CAST(indicators.trade_date AS DATE) = CAST(? AS DATE)
-                ORDER BY instruments.code
-                """;
-
-        try (Connection connection = open();
-             PreparedStatement countStatement = connection.prepareStatement(countSql);
-             PreparedStatement dataStatement = connection.prepareStatement(dataSql)) {
-            bindCountFilter(countStatement, instruments, daily, latest.get(), value);
-            List<Map<String, Object>> countRows = rows(countStatement);
-            long total = countRows.isEmpty()
-                    ? 0
-                    : ((Number) countRows.get(0).getOrDefault("total", 0)).longValue();
-
-            bindDataPage(dataStatement, instruments, value, normalizedPageSize, offset,
-                    daily, latest.get(), dailyBasic, latest.get());
-            Map<String, Object> result = new LinkedHashMap<>();
-            result.put("items", rows(dataStatement));
-            result.put("total", total);
-            result.put("page", normalizedPage);
-            result.put("pageSize", normalizedPageSize);
-            result.put("asOfDate", latest.get());
+        try (Connection connection = open()) {
+            String path = properties.tradingDb().toAbsolutePath().normalize().toString()
+                    .replace('\\', '/').replace("'", "''");
+            try (var statement = connection.createStatement()) {
+                statement.execute("ATTACH '" + path + "' AS trading (TYPE sqlite, READ_ONLY)");
+            }
+            Map<String, Object> metadata;
+            try (PreparedStatement statement = connection.prepareStatement(ACTIVE_MODEL_METADATA_SQL)) {
+                metadata = rows(statement).get(0);
+            }
+            Map<String, Object> result = emptyInstrumentPage(page, pageSize, null);
+            result.put("modelId", metadata.get("model_id"));
+            result.put("rankingDate", metadata.get("prediction_date"));
+            result.put("executionDate", metadata.get("execution_date"));
+            if (instruments == null || daily == null) {
+                return result;
+            }
+            String latest;
+            try (PreparedStatement statement = connection.prepareStatement(
+                    "SELECT max(CAST(trade_date AS DATE)) AS latest_date "
+                            + "FROM read_parquet(?, hive_partitioning = true)")) {
+                statement.setString(1, daily);
+                Object date = rows(statement).get(0).get("latest_date");
+                latest = date == null ? null : date.toString();
+            }
+            result.put("asOfDate", latest);
+            if (latest == null) {
+                return result;
+            }
+            String indicators = dailyBasic == null
+                    ? "SELECT NULL AS code, NULL AS trade_date, NULL AS turnover_rate, "
+                            + "NULL AS volume_ratio, NULL AS circulating_market_value WHERE false"
+                    : "SELECT * FROM read_parquet(?, hive_partitioning = true)";
+            String common = """
+                    WITH indicators AS (
+                    """ + indicators + """
+                    ), joined AS (
+                        SELECT instruments.snapshot_date AS as_of_date, instruments.ipo_date AS listed_date,
+                               instruments.code, instruments.code_name AS name,
+                               CASE WHEN lower(instruments.code) LIKE 'sh.%' THEN 'SH' ELSE 'SZ' END AS market,
+                               instruments.market_category, bars.trade_date AS update_time, bars.close AS price,
+                               bars.close - bars.preclose AS change_amount,
+                               CASE WHEN bars.preclose IS NULL OR bars.preclose = 0 THEN NULL
+                                    ELSE (bars.close - bars.preclose) / bars.preclose * 100 END AS change_percent,
+                               bars.volume, bars.amount,
+                               CASE WHEN bars.volume IS NULL THEN '-'
+                                    WHEN abs(bars.volume) >= 100000000 THEN printf('%.2f亿', bars.volume / 100000000.0)
+                                    WHEN abs(bars.volume) >= 10000 THEN printf('%.2f万', bars.volume / 10000.0)
+                                    ELSE printf('%.0f', bars.volume) END AS volume_display,
+                               CASE WHEN bars.amount IS NULL THEN '-'
+                                    WHEN abs(bars.amount) >= 100000000 THEN printf('¥%.2f亿', bars.amount / 100000000.0)
+                                    WHEN abs(bars.amount) >= 10000 THEN printf('¥%.2f万', bars.amount / 10000.0)
+                                    ELSE printf('¥%.2f', bars.amount) END AS amount_display,
+                               indicators.turnover_rate, indicators.volume_ratio, NULL AS total_market_value,
+                               indicators.circulating_market_value, prediction.stable_rank, prediction.model_rank,
+                               coalesce(permission.status, 'UNKNOWN') AS permission_status,
+                               CASE WHEN upper(replace(instruments.code, '.', '')) LIKE 'SH60%' THEN 'SH_MAIN'
+                                    WHEN upper(replace(instruments.code, '.', '')) LIKE 'SH68%' THEN 'SH_STAR'
+                                    WHEN upper(replace(instruments.code, '.', '')) LIKE 'SZ00%' THEN 'SZ_MAIN'
+                                    WHEN upper(replace(instruments.code, '.', '')) LIKE 'SZ30%' THEN 'SZ_GEM'
+                                    ELSE 'UNKNOWN' END AS permission_scope
+                        FROM read_parquet(?) AS instruments
+                        INNER JOIN read_parquet(?, hive_partitioning = true) AS bars
+                            ON bars.code = instruments.code AND CAST(bars.trade_date AS DATE) = CAST(? AS DATE)
+                        LEFT JOIN indicators ON indicators.code = instruments.code
+                            AND CAST(indicators.trade_date AS DATE) = CAST(? AS DATE)
+                        LEFT JOIN trading.broker_stock_permission AS permission
+                            ON permission.instrument = upper(replace(instruments.code, '.', ''))
+                        LEFT JOIN trading.runtime_model AS runtime ON runtime.singleton = 1
+                        LEFT JOIN trading.model_version AS version
+                            ON version.model_id = runtime.model_id AND version.artifact_hash = runtime.artifact_hash
+                        LEFT JOIN trading.prediction_rank AS prediction
+                            ON prediction.model_version_id = version.id
+                            AND prediction.instrument = upper(replace(instruments.code, '.', ''))
+                            AND prediction.prediction_date = ? AND prediction.execution_date = ?
+                            AND prediction.ranking_contract_version = 'full-cross-sectional-rank-v1'
+                            AND prediction.contract_version = 'full-cross-sectional-rank-v4'
+                        WHERE instruments.security_type = '1'
+                          AND coalesce(instruments.status, '') IN ('', '1')
+                          AND coalesce(instruments.trade_status, '') IN ('', '1')
+                    ), filtered AS (
+                        SELECT * FROM joined
+                        WHERE (? = '' OR code ILIKE ? OR name ILIKE ? OR replace(code, '.', '') ILIKE ?)
+                          AND (? IS NULL OR price >= ?)
+                          AND (? IS NULL OR price <= ?)
+                          AND (? = '' OR permission_scope = ?)
+                          AND (? = '' OR permission_status = ?)
+                    )
+                    """;
+            try (PreparedStatement count = connection.prepareStatement(common + "SELECT count(*) AS total FROM filtered");
+                 PreparedStatement data = connection.prepareStatement(common
+                         + "SELECT * FROM filtered ORDER BY code LIMIT ? OFFSET ?")) {
+                bindActiveFilter(count, dailyBasic, instruments, daily, latest, metadata,
+                        value, minPrice, maxPrice, scope, status);
+                int next = bindActiveFilter(data, dailyBasic, instruments, daily, latest, metadata,
+                        value, minPrice, maxPrice, scope, status);
+                data.setInt(next++, pageSize);
+                data.setLong(next, ((long) page - 1) * pageSize);
+                result.put("total", ((Number) rows(count).get(0).get("total")).longValue());
+                result.put("items", rows(data));
+            }
             return result;
         } catch (Exception exception) {
-            return emptyInstrumentPage(normalizedPage, normalizedPageSize, latest.get());
+            throw new IllegalStateException("股票信息查询失败", exception);
         }
     }
 
@@ -599,80 +654,48 @@ public class MarketRepository {
     }
 
     /**
-     * 绑定基础信息、日线、每日指标和股票关键字查询参数。
+     * 为股票总数和分页查询绑定相同的筛选参数.
      *
-     * @param statement 查询语句
-     * @param instruments 基础信息文件
-     * @param daily 日线横截面文件
-     * @param dailyDate 日线查询日期
-     * @param dailyBasic 每日指标文件
-     * @param basicDate 每日指标查询日期
-     * @param keyword 股票关键字
-     * @throws Exception 参数绑定失败
+     * @param statement 查询语句.
+     * @param dailyBasic 指标文件路径，允许为空.
+     * @param instruments 股票目录文件路径.
+     * @param daily 日线文件路径.
+     * @param latest 最新日线日期.
+     * @param metadata 当前模型排名元数据.
+     * @param keyword 股票关键字.
+     * @param minPrice 收盘价下限.
+     * @param maxPrice 收盘价上限.
+     * @param scope 权限范围.
+     * @param status 权限状态.
+     * @return 下一个参数位置.
+     * @throws Exception 参数绑定失败.
      */
-    private void bindInstrumentFilter(
-            PreparedStatement statement, String instruments, String daily,
-            String dailyDate, String dailyBasic, String basicDate,
-            String keyword) throws Exception {
-        statement.setString(1, instruments);
-        statement.setString(2, daily);
-        statement.setString(3, dailyDate);
-        statement.setString(4, dailyBasic);
-        statement.setString(5, basicDate);
-        statement.setString(6, keyword);
-        statement.setString(7, "%" + keyword + "%");
-        statement.setString(8, "%" + keyword + "%");
-    }
-
-    /**
-     * 绑定股票总数查询所需的目录、日线日期和关键字参数。
-     *
-     * @param statement 总数查询语句
-     * @param instruments 股票目录文件路径
-     * @param daily 日线通配路径
-     * @param dailyDate 最新日线日期
-     * @param keyword 股票关键字
-     * @throws Exception 参数绑定失败
-     */
-    private void bindCountFilter(
-            PreparedStatement statement, String instruments, String daily,
-            String dailyDate, String keyword) throws Exception {
-        statement.setString(1, instruments);
-        statement.setString(2, daily);
-        statement.setString(3, dailyDate);
-        statement.setString(4, keyword);
-        statement.setString(5, "%" + keyword + "%");
-        statement.setString(6, "%" + keyword + "%");
-    }
-
-    /**
-     * 绑定股票分页查询的目录筛选、分页、日线和指标参数。
-     *
-     * @param statement 分页查询语句
-     * @param instruments 股票目录文件路径
-     * @param keyword 股票关键字
-     * @param pageSize 每页数量
-     * @param offset 分页偏移量
-     * @param daily 日线通配路径
-     * @param dailyDate 最新日线日期
-     * @param dailyBasic 每日指标通配路径
-     * @param basicDate 最新指标日期
-     * @throws Exception 参数绑定失败
-     */
-    private void bindDataPage(
-            PreparedStatement statement, String instruments, String keyword,
-            int pageSize, int offset, String daily, String dailyDate,
-            String dailyBasic, String basicDate) throws Exception {
-        statement.setString(1, instruments);
-        statement.setString(2, keyword);
-        statement.setString(3, "%" + keyword + "%");
-        statement.setString(4, "%" + keyword + "%");
-        statement.setInt(5, pageSize);
-        statement.setInt(6, offset);
-        statement.setString(7, daily);
-        statement.setString(8, dailyDate);
-        statement.setString(9, dailyBasic);
-        statement.setString(10, basicDate);
+    private int bindActiveFilter(PreparedStatement statement, String dailyBasic, String instruments,
+            String daily, String latest, Map<String, Object> metadata, String keyword,
+            BigDecimal minPrice, BigDecimal maxPrice, String scope, String status) throws Exception {
+        int index = 1;
+        if (dailyBasic != null) {
+            statement.setString(index++, dailyBasic);
+        }
+        statement.setString(index++, instruments);
+        statement.setString(index++, daily);
+        statement.setString(index++, latest);
+        statement.setString(index++, latest);
+        statement.setString(index++, (String) metadata.get("prediction_date"));
+        statement.setString(index++, (String) metadata.get("execution_date"));
+        statement.setString(index++, keyword);
+        statement.setString(index++, "%" + keyword + "%");
+        statement.setString(index++, "%" + keyword + "%");
+        statement.setString(index++, "%" + keyword + "%");
+        statement.setBigDecimal(index++, minPrice);
+        statement.setBigDecimal(index++, minPrice);
+        statement.setBigDecimal(index++, maxPrice);
+        statement.setBigDecimal(index++, maxPrice);
+        statement.setString(index++, scope);
+        statement.setString(index++, scope);
+        statement.setString(index++, status);
+        statement.setString(index++, status);
+        return index;
     }
 
     private Map<String, Object> emptyInstrumentPage(int page, int pageSize, String asOfDate) {

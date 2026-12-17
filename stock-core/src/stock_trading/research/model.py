@@ -1,4 +1,4 @@
-# AI_GENERATE_START------------------------- --------------------------------------------
+# AI_GENERATE_START------------------------ --------------------------------------------
 
 from __future__ import annotations
 
@@ -10,7 +10,6 @@ from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 
-import numpy as np
 import pandas as pd
 
 from stock_trading.config import AppConfig, MODEL_TRAIN_SPLIT, TRADING_TIME_CONTRACT
@@ -131,8 +130,6 @@ def train_configured_model(
     segments: ModelSegments,
 ) -> dict[str, object]:
     """按固定模型配置训练一个回归模型并写入研究制品。"""
-    if spec.training_objective == "direction":
-        raise ValueError("方向排序模型须使用方向研究流程训练")
     if (qlib_dir / ".contract-version").read_text(encoding="ascii").strip() != expected_qlib_contract(spec):
         raise ValueError("Qlib 标签或特征合同已过期；请重新准备数据")
     import qlib
@@ -581,21 +578,6 @@ def predict_configured_model(
 def _prediction_features(spec: ModelSpec, qlib_dir: Path, prediction_date: date, segments: dict[str, str], calendar: pd.DatetimeIndex) -> pd.DataFrame:
     import qlib
     from qlib.constant import REG_CN
-    if spec.training_objective == "direction":
-        from qlib.contrib.data.loader import Alpha158DL
-        from qlib.data import D
-        from stock_trading.research.candidate_data import _retain_signal_features
-        from stock_trading.research.dataset import BASIC_FEATURE_FIELDS
-
-        qlib.init(provider_uri=str(qlib_dir), region=REG_CN, kernels=1, expression_cache=None, dataset_cache=None)
-        fields, names = Alpha158DL.get_feature_config()
-        fields.extend(f"${field}" for field in BASIC_FEATURE_FIELDS)
-        names.extend(field.upper() for field in BASIC_FEATURE_FIELDS)
-        frame = D.features(D.instruments(market="all"), fields + ["$close"], start_time=prediction_date, end_time=prediction_date, freq="day", disk_cache=0)
-        frame.columns = names + ["__signal_close"]
-        features = _retain_signal_features(frame, names)
-        return features.loc[features.notna().any(axis=1)]
-
     from qlib.data.dataset import DatasetH
     from qlib.data.dataset.handler import DataHandlerLP
 
@@ -639,17 +621,6 @@ def _prediction_scores(model_dir: Path, features: pd.DataFrame, eligible_instrum
             return pd.DataFrame(index=features.index)
     with (model_dir / "model.pkl").open("rb") as stream:
         model = pickle.load(stream)
-    if isinstance(model, dict) and model.get("model_type") == "research_linear_raw_rank":
-        columns = model["feature_names"]
-        missing = sorted(set(columns) - set(features.columns))
-        if missing:
-            raise ValueError(f"预测特征缺少训练字段：{missing[:5]}")
-        values = features.loc[:, columns].replace([np.inf, -np.inf], np.nan)
-        pipeline = model["pipeline"]
-        scores = pipeline.predict_proba(values)[:, list(pipeline.classes_).index(1)]
-        scored = pd.DataFrame({"score": scores}, index=features.index)
-        scored.index.names = ["datetime", "instrument"]
-        return scored.dropna(subset=["score"])
     models = (
         model.get("models")
         if isinstance(model, dict) and model.get("type") == "multi_horizon"
@@ -694,11 +665,7 @@ def _persist_prediction(
 ) -> dict[str, object]:
     ranking = scored.reset_index().sort_values(["datetime", "score", "instrument"], ascending=[True, False, True]).reset_index(drop=True)
     ranking["model_rank"] = range(1, len(ranking) + 1)
-    if spec.training_objective == "direction":
-        ranking["stable_rank_score"] = ranking["model_rank"] / len(ranking)
-        ranking["stable_rank"] = ranking["model_rank"]
-    else:
-        ranking = _stabilize_prediction_ranks(ranking, model_dir, prediction_date)
+    ranking = _stabilize_prediction_ranks(ranking, model_dir, prediction_date)
     ranking["label"] = float("nan")
     execution_date = (
         prediction_date
@@ -1164,4 +1131,4 @@ def walk_forward_model_segments(
     return tuple(windows)
 
 
-# AI_GENERATE_END------------------------- --------------------------------------------
+# AI_GENERATE_END------------------------ --------------------------------------------

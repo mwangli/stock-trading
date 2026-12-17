@@ -143,7 +143,29 @@
     "subtitle": "Review currently tradable stocks and their latest daily quotes",
     "tableTitle": "Active Stocks",
     "searchPlaceholder": "Search by stock code or name",
-    "snapshot": "As of {{date}}",
+    "snapshot": "Quote date {{date}}",
+    "rankingDate": "Ranking date {{date}}",
+    "executionDate": "Execution date {{date}}",
+    "modelId": "Model {{model}}",
+    "noRanking": "No ranking",
+    "minPrice": "Min. close price",
+    "maxPrice": "Max. close price",
+    "allScopes": "All boards",
+    "allStatuses": "All permissions",
+    "reset": "Reset",
+    "priceError": "Enter non-negative prices; the minimum cannot exceed the maximum.",
+    "scope": {
+      "SH_MAIN": "Shanghai Main Board",
+      "SZ_MAIN": "Shenzhen Main Board",
+      "SH_STAR": "STAR Market",
+      "SZ_GEM": "ChiNext",
+      "UNKNOWN": "Unknown"
+    },
+    "status": {
+      "ALLOWED": "Allowed",
+      "DENIED": "Denied",
+      "UNKNOWN": "Unknown"
+    },
     "total": "{{total}} items",
     "empty": "No active stock information",
     "loadError": "Failed to load stock information",
@@ -151,11 +173,14 @@
       "code": "Stock Code",
       "name": "Stock Name",
       "market": "Market",
-      "price": "Last Price",
+      "stableRank": "Pre-execution Rank",
+      "permissionScope": "Board",
+      "permissionStatus": "Permission",
+      "price": "Latest Close",
       "changePercent": "Change",
       "volume": "Volume",
       "amount": "Turnover",
-      "updateTime": "Updated At"
+      "updateTime": "Quote Date"
     }
   },
   "marketPage": {

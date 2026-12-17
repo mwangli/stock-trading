@@ -1,4 +1,4 @@
-# AI_GENERATE_START-----
+# AI_GENERATE_START----
 
 from __future__ import annotations
 
@@ -90,8 +90,6 @@ def execute(config: AppConfig, action: str, parameters: dict[str, Any]) -> dict[
     if action in {"model-train", "model-backtests", "model-stability"}:
         from stock_trading.research.workflows import run_backtest_pipeline, run_stability_evaluation, run_training_pipeline
         specs = (selected,) if parameters.get("model") else all_model_specs()
-        if action in {"model-train", "model-backtests"} and not parameters.get("model"):
-            specs = tuple(spec for spec in specs if spec.training_objective != "direction")
         if action == "model-stability":
             return run_stability_evaluation(config, selected, force=force)
         items = []
@@ -195,4 +193,4 @@ def _activate_local_model(config: AppConfig, model_id: str) -> dict[str, Any]:
         "releaseRoot": runtime_root,
     }
 
-# AI_GENERATE_END-----
+# AI_GENERATE_END----

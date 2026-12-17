@@ -1,4 +1,4 @@
-# AI_GENERATE_START-----6-- ------------
+# AI_GENERATE_START-----5-- ------------
 
 from __future__ import annotations
 
@@ -280,8 +280,6 @@ def run_training_pipeline(
     date_range: tuple[date, date] | None = None,
 ) -> dict[str, object]:
     """只训练模型，成功后原子替换当前制品。"""
-    if spec.training_objective == "direction":
-        raise ValueError("方向排序模型须使用方向研究流程训练")
     model = create_research_model(config, spec)
     calendar_path = model.qlib_dir / "calendars" / "day.txt"
     if not calendar_path.is_file():
@@ -1459,4 +1457,4 @@ def _assert_task_success(
     )
 
 
-# AI_GENERATE_END-----6-- ------------
+# AI_GENERATE_END-----5-- ------------

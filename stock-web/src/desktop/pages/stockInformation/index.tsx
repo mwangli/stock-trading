@@ -1,13 +1,12 @@
 // AI_GENERATE_START ---
 import './styles.css';
-import React, { useCallback, useEffect, useState } from 'react';
-import { Button, Card, Empty, Input, Pagination, Skeleton, Table, Tooltip, Typography } from 'antd';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { Button, Card, Empty, Input, Pagination, Select, Skeleton, Table, Tooltip, Typography } from 'antd';
 import type { ColumnsType } from 'antd/es/table';
 import { ReloadOutlined, SearchOutlined } from '@ant-design/icons';
 import { useTranslation } from 'react-i18next';
 import request from '@shared/utils/request';
 import type { ApiResponse } from '@shared/utils/api';
-import { formatDateTime } from '@shared/utils/dateTime';
 import { usePageHeader } from '../../layouts/PageHeaderContext';
 
 const { Text } = Typography;
@@ -23,14 +22,33 @@ interface ActiveStockItem {
   amount?: number;
   amountDisplay?: string;
   updateTime?: string;
+  stableRank?: number;
+  modelRank?: number;
+  permissionStatus: string;
+  permissionScope: string;
 }
+
+interface StockFilters {
+  keyword: string;
+  minPrice: string;
+  maxPrice: string;
+  permissionScope: string;
+  permissionStatus: string;
+}
+
+const emptyFilters: StockFilters = { keyword: '', minPrice: '', maxPrice: '', permissionScope: '', permissionStatus: '' };
+const permissionScopes = ['SH_MAIN', 'SZ_MAIN', 'SH_STAR', 'SZ_GEM', 'UNKNOWN'];
+const permissionStatuses = ['ALLOWED', 'DENIED', 'UNKNOWN'];
 
 interface ActiveStockPage {
   items: Array<Record<string, unknown>>;
   total: number;
   page: number;
   pageSize: number;
-  asOfDate?: string;
+  asOfDate?: string | null;
+  rankingDate?: string | null;
+  executionDate?: string | null;
+  modelId?: string | null;
 }
 
 const toText = (value: unknown) => value == null ? '' : String(value);
@@ -39,6 +57,7 @@ const toNumber = (value: unknown) => {
   const result = Number(value);
   return Number.isFinite(result) ? result : undefined;
 };
+const formatDate = (value?: string | null) => value ? value.split(/[T ]/)[0] : '-';
 const formatPrice = (value?: number) => value == null ? '-' : `¥${value.toFixed(2)}`;
 const formatPercent = (value?: number) => value == null ? '-' : `${value > 0 ? '+' : ''}${value.toFixed(2)}%`;
 const formatQuantity = (value?: number) => value == null ? '-' : value.toLocaleString('zh-CN');
@@ -55,20 +74,32 @@ const StockInformation: React.FC = () => {
   const [stocks, setStocks] = useState<ActiveStockItem[]>([]);
   const [loading, setLoading] = useState(false);
   const [loadFailed, setLoadFailed] = useState(false);
-  const [searchInput, setSearchInput] = useState('');
-  const [keyword, setKeyword] = useState('');
-  const [asOfDate, setAsOfDate] = useState('');
+  const [filters, setFilters] = useState<StockFilters>(emptyFilters);
+  const [submittedFilters, setSubmittedFilters] = useState<StockFilters>(emptyFilters);
+  const [priceError, setPriceError] = useState(false);
+  const [metadata, setMetadata] = useState<Pick<ActiveStockPage, 'asOfDate' | 'rankingDate' | 'executionDate' | 'modelId'>>({});
   const [pagination, setPagination] = useState({ current: 1, pageSize: 10, total: 0 });
+  const requestId = useRef(0);
 
   usePageHeader(t('stockInformation.subtitle'));
 
-  const loadStocks = useCallback(async (page: number, pageSize: number, nextKeyword: string) => {
+  const loadStocks = useCallback(async (page: number, pageSize: number, nextFilters: StockFilters) => {
+    const currentRequest = ++requestId.current;
     setLoading(true);
     setLoadFailed(false);
     try {
       const response = await request.get('/market/active-instruments', {
-        params: { page, pageSize, keyword: nextKeyword.trim() },
+        params: {
+          page,
+          pageSize,
+          keyword: nextFilters.keyword,
+          ...(nextFilters.minPrice !== '' ? { minPrice: nextFilters.minPrice } : {}),
+          ...(nextFilters.maxPrice !== '' ? { maxPrice: nextFilters.maxPrice } : {}),
+          ...(nextFilters.permissionScope ? { permissionScope: nextFilters.permissionScope } : {}),
+          ...(nextFilters.permissionStatus ? { permissionStatus: nextFilters.permissionStatus } : {}),
+        },
       }) as ApiResponse<ActiveStockPage>;
+      if (currentRequest !== requestId.current) return;
       if (!response.success || !response.data) {
         throw new Error(response.message || 'Failed to load active stocks');
       }
@@ -84,32 +115,58 @@ const StockInformation: React.FC = () => {
         amount: toNumber(item.amount),
         amountDisplay: toText(item.amount_display),
         updateTime: toText(item.update_time),
+        stableRank: toNumber(item.stable_rank),
+        modelRank: toNumber(item.model_rank),
+        permissionStatus: toText(item.permission_status) || 'UNKNOWN',
+        permissionScope: toText(item.permission_scope) || 'UNKNOWN',
       })));
       setPagination({ current: stockPage.page, pageSize: stockPage.pageSize, total: stockPage.total });
-      setAsOfDate(stockPage.asOfDate ?? '');
+      setMetadata({ asOfDate: stockPage.asOfDate, rankingDate: stockPage.rankingDate, executionDate: stockPage.executionDate, modelId: stockPage.modelId });
     } catch {
+      if (currentRequest !== requestId.current) return;
       setStocks([]);
       setPagination({ current: page, pageSize, total: 0 });
-      setAsOfDate('');
+      setMetadata({});
       setLoadFailed(true);
     } finally {
-      setLoading(false);
+      if (currentRequest === requestId.current) setLoading(false);
     }
   }, []);
 
   useEffect(() => {
-    void loadStocks(1, 10, '');
+    void loadStocks(1, 10, emptyFilters);
   }, [loadStocks]);
 
   const submitSearch = () => {
-    const nextKeyword = searchInput.trim();
-    setKeyword(nextKeyword);
-    void loadStocks(1, pagination.pageSize, nextKeyword);
+    const min = filters.minPrice.trim();
+    const max = filters.maxPrice.trim();
+    const invalidPrice = (value: string) => value !== '' && (!/^(?:\d+(?:\.\d*)?|\.\d+)$/.test(value) || !Number.isFinite(Number(value)));
+    if (invalidPrice(min) || invalidPrice(max) || (min !== '' && max !== '' && Number(min) > Number(max))) {
+      setPriceError(true);
+      return;
+    }
+    const nextFilters = { ...filters, keyword: filters.keyword.trim(), minPrice: min, maxPrice: max };
+    setPriceError(false);
+    setSubmittedFilters(nextFilters);
+    void loadStocks(1, pagination.pageSize, nextFilters);
+  };
+  const resetSearch = () => {
+    setFilters(emptyFilters);
+    setSubmittedFilters(emptyFilters);
+    setPriceError(false);
+    void loadStocks(1, pagination.pageSize, emptyFilters);
+  };
+  const permissionLabel = (type: 'scope' | 'status', value: string) => {
+    const values = type === 'scope' ? permissionScopes : permissionStatuses;
+    return t(`stockInformation.${type}.${values.includes(value) ? value : 'UNKNOWN'}`);
   };
   const columns: ColumnsType<ActiveStockItem> = [
     { title: t('stockInformation.columns.code'), dataIndex: 'code', key: 'code', width: 132 },
     { title: t('stockInformation.columns.name'), dataIndex: 'name', key: 'name', width: 160, ellipsis: true },
     { title: t('stockInformation.columns.market'), dataIndex: 'market', key: 'market', width: 90 },
+    { title: t('stockInformation.columns.stableRank'), dataIndex: 'stableRank', key: 'stableRank', width: 120, align: 'right', render: (value?: number) => value ?? t('stockInformation.noRanking') },
+    { title: t('stockInformation.columns.permissionScope'), dataIndex: 'permissionScope', key: 'permissionScope', width: 120, render: (value: string) => permissionLabel('scope', value) },
+    { title: t('stockInformation.columns.permissionStatus'), dataIndex: 'permissionStatus', key: 'permissionStatus', width: 120, render: (value: string) => permissionLabel('status', value) },
     { title: t('stockInformation.columns.price'), dataIndex: 'price', key: 'price', width: 120, align: 'right', render: formatPrice },
     {
       title: t('stockInformation.columns.changePercent'),
@@ -139,7 +196,7 @@ const StockInformation: React.FC = () => {
         <span title={formatAmount(value)}>{item.amountDisplay || formatAmount(value)}</span>
       ),
     },
-    { title: t('stockInformation.columns.updateTime'), dataIndex: 'updateTime', key: 'updateTime', width: 180, align: 'center', render: formatDateTime },
+    { title: t('stockInformation.columns.updateTime'), dataIndex: 'updateTime', key: 'updateTime', width: 130, align: 'center', render: formatDate },
   ];
 
   const emptyDescription = loadFailed ? t('stockInformation.loadError') : t('stockInformation.empty');
@@ -149,11 +206,19 @@ const StockInformation: React.FC = () => {
       <Card
         className="surface-card stock-information-card"
         title={t('stockInformation.tableTitle')}
-        extra={asOfDate ? <Text type="secondary">{t('stockInformation.snapshot', { date: asOfDate })}</Text> : null}
+        extra={(
+          <div className="stock-information-metadata">
+            <Text type="secondary">{t('stockInformation.snapshot', { date: formatDate(metadata.asOfDate) })}</Text>
+            <Text type="secondary">{t('stockInformation.rankingDate', { date: metadata.rankingDate ? formatDate(metadata.rankingDate) : t('stockInformation.noRanking') })}</Text>
+            <Text type="secondary">{t('stockInformation.executionDate', { date: metadata.executionDate ? formatDate(metadata.executionDate) : t('stockInformation.noRanking') })}</Text>
+            <Text type="secondary">{t('stockInformation.modelId', { model: metadata.modelId || t('stockInformation.noRanking') })}</Text>
+          </div>
+        )}
       >
         <div className="stock-information-toolbar">
           <form
             className="stock-information-search"
+            noValidate
             onSubmit={(event) => {
               event.preventDefault();
               submitSearch();
@@ -161,28 +226,48 @@ const StockInformation: React.FC = () => {
           >
             <Input
               allowClear
-              value={searchInput}
+              value={filters.keyword}
+              aria-label={t('stockInformation.searchPlaceholder')}
               placeholder={t('stockInformation.searchPlaceholder')}
               prefix={<SearchOutlined aria-hidden="true" />}
-              onChange={(event) => setSearchInput(event.target.value)}
-              onClear={() => {
-                setSearchInput('');
-                setKeyword('');
-                void loadStocks(1, pagination.pageSize, '');
-              }}
+              onChange={(event) => setFilters({ ...filters, keyword: event.target.value })}
             />
-            <Tooltip title={t('common.search')}>
-              <Button htmlType="submit" type="primary" icon={<SearchOutlined />} aria-label={t('common.search')} />
-            </Tooltip>
+            <Input
+              inputMode="decimal" value={filters.minPrice}
+              aria-label={t('stockInformation.minPrice')} placeholder={t('stockInformation.minPrice')}
+              status={priceError ? 'error' : undefined}
+              onChange={(event) => setFilters({ ...filters, minPrice: event.target.value })}
+            />
+            <Input
+              inputMode="decimal" value={filters.maxPrice}
+              aria-label={t('stockInformation.maxPrice')} placeholder={t('stockInformation.maxPrice')}
+              status={priceError ? 'error' : undefined}
+              onChange={(event) => setFilters({ ...filters, maxPrice: event.target.value })}
+            />
+            <Select
+              aria-label={t('stockInformation.columns.permissionScope')}
+              value={filters.permissionScope}
+              onChange={(value) => setFilters({ ...filters, permissionScope: value })}
+              options={[{ value: '', label: t('stockInformation.allScopes') }, ...permissionScopes.map((value) => ({ value, label: permissionLabel('scope', value) }))]}
+            />
+            <Select
+              aria-label={t('stockInformation.columns.permissionStatus')}
+              value={filters.permissionStatus}
+              onChange={(value) => setFilters({ ...filters, permissionStatus: value })}
+              options={[{ value: '', label: t('stockInformation.allStatuses') }, ...permissionStatuses.map((value) => ({ value, label: permissionLabel('status', value) }))]}
+            />
+            <div className="stock-information-actions">
+              <Tooltip title={t('common.search')}>
+                <Button htmlType="submit" type="primary" icon={<SearchOutlined />} aria-label={t('common.search')} />
+              </Tooltip>
+              <Button onClick={resetSearch}>{t('stockInformation.reset')}</Button>
+              <Tooltip title={t('common.refresh')}>
+                <Button icon={<ReloadOutlined />} aria-label={t('common.refresh')} loading={loading}
+                  onClick={() => void loadStocks(pagination.current, pagination.pageSize, submittedFilters)} />
+              </Tooltip>
+            </div>
+            {priceError && <Text className="stock-information-price-error" type="danger" role="alert">{t('stockInformation.priceError')}</Text>}
           </form>
-          <Tooltip title={t('common.refresh')}>
-            <Button
-              icon={<ReloadOutlined />}
-              aria-label={t('common.refresh')}
-              loading={loading}
-              onClick={() => void loadStocks(pagination.current, pagination.pageSize, keyword)}
-            />
-          </Tooltip>
         </div>
 
         <div className="stock-information-desktop">
@@ -192,7 +277,7 @@ const StockInformation: React.FC = () => {
             columns={columns}
             dataSource={stocks}
             loading={loading}
-            scroll={{ x: 1132 }}
+            scroll={{ x: 1382 }}
             pagination={{
               current: pagination.current,
               pageSize: pagination.pageSize,
@@ -202,7 +287,7 @@ const StockInformation: React.FC = () => {
               showTotal: (total) => t('stockInformation.total', { total }),
               onChange: (page, pageSize) => {
                 const nextPage = pageSize === pagination.pageSize ? page : 1;
-                void loadStocks(nextPage, pageSize, keyword);
+                void loadStocks(nextPage, pageSize, submittedFilters);
               },
             }}
             locale={{ emptyText: <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={emptyDescription} /> }}
@@ -224,14 +309,18 @@ const StockInformation: React.FC = () => {
                     <span>{stock.code} · {stock.market || '-'}</span>
                   </span>
                   <span className="stock-information-mobile-quote">
+                    <span className="stock-information-mobile-price-label">{t('stockInformation.columns.price')}</span>
                     <strong>{formatPrice(stock.price)}</strong>
                     <Text type={changeType(stock.changePercent)}>{formatPercent(stock.changePercent)}</Text>
                   </span>
                 </div>
                 <dl className="stock-information-mobile-details">
+                  <div><dt>{t('stockInformation.columns.stableRank')}</dt><dd>{stock.stableRank ?? t('stockInformation.noRanking')}</dd></div>
+                  <div><dt>{t('stockInformation.columns.permissionScope')}</dt><dd>{permissionLabel('scope', stock.permissionScope)}</dd></div>
+                  <div><dt>{t('stockInformation.columns.permissionStatus')}</dt><dd>{permissionLabel('status', stock.permissionStatus)}</dd></div>
                   <div><dt>{t('stockInformation.columns.volume')}</dt><dd>{stock.volumeDisplay || formatQuantity(stock.volume)}</dd></div>
                   <div><dt>{t('stockInformation.columns.amount')}</dt><dd>{stock.amountDisplay || formatAmount(stock.amount)}</dd></div>
-                  <div><dt>{t('stockInformation.columns.updateTime')}</dt><dd>{formatDateTime(stock.updateTime)}</dd></div>
+                  <div><dt>{t('stockInformation.columns.updateTime')}</dt><dd>{formatDate(stock.updateTime)}</dd></div>
                 </dl>
               </article>
             ))
@@ -246,7 +335,7 @@ const StockInformation: React.FC = () => {
               total={pagination.total}
               showSizeChanger={false}
               showLessItems
-              onChange={(page) => void loadStocks(page, pagination.pageSize, keyword)}
+              onChange={(page) => void loadStocks(page, pagination.pageSize, submittedFilters)}
             />
           )}
         </div>
