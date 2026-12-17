@@ -1,4 +1,4 @@
-# AI_GENERATE_START----------------------- --------------
+# AI_GENERATE_START------------------------ --------------
 
 from __future__ import annotations
 
@@ -227,7 +227,7 @@ def train_command(
     from stock_trading.research.workflows import run_training_pipeline
 
     def run(config: AppConfig) -> dict[str, object]:
-        specs = all_model_specs()
+        specs = tuple(spec for spec in all_model_specs() if spec.training_objective != "direction")
         if model_id is not None:
             specs = (_resolve_model(model_id),)
         items: list[dict[str, object]] = []
@@ -283,7 +283,7 @@ def backtests_command(
         if config_path:
             batch = json.loads(Path(config_path).read_text(encoding="utf-8"))
         configured_models = batch.get("modelIds")
-        specs = all_model_specs() if not configured_models else tuple(
+        specs = tuple(spec for spec in all_model_specs() if spec.training_objective != "direction") if not configured_models else tuple(
             resolve_model_spec(str(value)) for value in configured_models
         )
         if model_id is not None:
@@ -1190,4 +1190,4 @@ def main() -> None:
         raise SystemExit(1) from None
 
 
-# AI_GENERATE_END----------------------- --------------
+# AI_GENERATE_END------------------------ --------------
