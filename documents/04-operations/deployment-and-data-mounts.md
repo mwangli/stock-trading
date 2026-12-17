@@ -32,7 +32,7 @@ Compose 的 `console` 网络连接前后端，`core` 为内部网络连接 Java 
 
 ## SSH 本地构建部署
 
-`master` 是唯一主维护与发布来源。经授权推送选定提交后，本地运行 `.github/script/deploy.sh <SSH主机> <模块>`，模块为 `all` 或 `stock-web`、`stock-server`、`stock-core`。首次发布使用 `all`。SSH 使用预先核验的主机密钥，服务器自身需要仓库读取权限。
+`master` 是唯一主维护与发布来源。经授权推送选定提交后，本地运行 `.github/script/deploy.sh <SSH主机> <模块>`，模块为 `all` 或 `stock-web`、`stock-server`、`stock-core`。首次发布使用 `all`。SSH 使用预先核验的主机密钥；服务器读取地址默认取本地 `origin`，可用 `STOCK_DEPLOY_REPOSITORY` 指定同一仓库的其他读取地址。
 
 部署步骤：
 

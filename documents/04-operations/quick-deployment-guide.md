@@ -47,7 +47,7 @@ Linux 使用 `.venv/bin/python` 和 `.venv/bin/stock`。依赖事实源为 `stoc
 
 ## 3. 标准服务器发布
 
-发布前将选定提交推送到 `master`，并配置本机 SSH 主机身份验证，以及服务器访问同一 Git 仓库的凭据。服务器须具备 Git、Docker Compose、Buildx、Python 3、flock 和 crontab，且需要可访问构建依赖及基础镜像。
+发布前将选定提交推送到 `master`，并配置本机 SSH 主机身份验证，以及服务器访问同一 Git 仓库的凭据。默认使用本地 `origin` 地址；服务器需要使用其他读取地址时，可在运行前设置 `STOCK_DEPLOY_REPOSITORY`，该地址必须指向同一仓库。服务器须具备 Git、Docker Compose、Buildx、Python 3、flock 和 crontab，且需要可访问构建依赖及基础镜像。
 
 从本地 Git Bash 在仓库中执行：
 
