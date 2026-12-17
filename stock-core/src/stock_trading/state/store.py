@@ -1,4 +1,4 @@
-# AI_GENERATE_START-------------------- --------------------------------------------------------------------------------
+# AI_GENERATE_START--------------------- --------------------------------------------------------------------------------
 
 from __future__ import annotations
 
@@ -664,47 +664,6 @@ class StateStore(SQLiteStateDatabase):
                 ],
             )
         return len(trades)
-
-    def save_broker_permissions(
-        self, permissions: list[dict[str, str]]
-    ) -> list[dict[str, Any]]:
-        """按权限范围幂等保存券商权限证据。"""
-        self.initialize()
-        with self._connect() as connection:
-            connection.executemany(
-                """
-                INSERT INTO broker_permission(
-                    scope, status, evidence_type, evidence_detail,
-                    observed_at, updated_at
-                ) VALUES(?, ?, ?, ?, ?, ?)
-                ON CONFLICT(scope) DO UPDATE SET
-                    status = excluded.status,
-                    evidence_type = excluded.evidence_type,
-                    evidence_detail = excluded.evidence_detail,
-                    observed_at = excluded.observed_at,
-                    updated_at = excluded.updated_at
-                """,
-                [
-                    (
-                        item["scope"], item["status"], item["evidenceType"],
-                        item.get("evidenceDetail"), item["observedAt"], _now(),
-                    )
-                    for item in permissions
-                ],
-            )
-            rows = connection.execute(
-                "SELECT * FROM broker_permission ORDER BY scope"
-            ).fetchall()
-        return [dict(row) for row in rows]
-
-    def broker_permissions(self) -> list[dict[str, Any]]:
-        """读取全部券商权限事实。"""
-        self.initialize()
-        with self._connect() as connection:
-            rows = connection.execute(
-                "SELECT * FROM broker_permission ORDER BY scope"
-            ).fetchall()
-        return [dict(row) for row in rows]
 
     def save_broker_stock_permission(
         self, permission: dict[str, str]
@@ -1876,4 +1835,4 @@ def _research_result_row(row: sqlite3.Row) -> dict[str, Any]:
     return payload
 
 
-# AI_GENERATE_END-------------------- --------------------------------------------------------------------------------
+# AI_GENERATE_END--------------------- --------------------------------------------------------------------------------

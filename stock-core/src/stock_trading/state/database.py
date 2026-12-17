@@ -1,4 +1,4 @@
-# AI_GENERATE_START ------------
+# AI_GENERATE_START -------------
 
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Iterator
 
 
-SCHEMA_VERSION = 14
+SCHEMA_VERSION = 15
 _MODEL_ID_MIGRATION = """
 ALTER TABLE model_version ADD COLUMN model_id TEXT NOT NULL DEFAULT 'legacy';
 ALTER TABLE model_evaluation ADD COLUMN model_id TEXT NOT NULL DEFAULT 'legacy';
@@ -165,6 +165,11 @@ SCHEMA_MIGRATIONS = {
     for version, migration in SCHEMA_MIGRATIONS.items()
 }
 SCHEMA_MIGRATIONS[13] = _BROKER_ORDER_STATUS_MIGRATION
+SCHEMA_MIGRATIONS = {
+    version: migration + "\nDROP TABLE IF EXISTS broker_permission;"
+    for version, migration in SCHEMA_MIGRATIONS.items()
+}
+SCHEMA_MIGRATIONS[14] = "DROP TABLE IF EXISTS broker_permission;"
 
 SCHEMA = """
 -- 任务运行记录：保存可恢复、可幂等任务的执行状态。
@@ -370,17 +375,7 @@ CREATE TABLE IF NOT EXISTS order_attempt (
 CREATE INDEX IF NOT EXISTS idx_order_attempt_broker
 ON order_attempt(business_date, broker_order_id, created_at);
 
--- 券商交易权限事实：按市场板块保存已确认或未知的交易权限。
-CREATE TABLE IF NOT EXISTS broker_permission (
-    scope TEXT PRIMARY KEY, -- 权限范围，例如 SH_MAIN 或 SZ_MAIN。
-    status TEXT NOT NULL, -- ALLOWED、DENIED 或 UNKNOWN。
-    evidence_type TEXT NOT NULL, -- 权限结论来源，例如 HISTORICAL_ORDER。
-    evidence_detail TEXT, -- 不含凭据的证据摘要。
-    observed_at TEXT NOT NULL, -- 证据发生或采集时间。
-    updated_at TEXT NOT NULL -- 本地最后更新时间。
-);
-
--- 券商逐股交易权限事实：保存零价格、零数量真实买入接口的逐股响应结论。
+-- 券商逐股交易权限事实：保存真实买入接口的逐股探测结论。
 CREATE TABLE IF NOT EXISTS broker_stock_permission (
     instrument TEXT PRIMARY KEY, -- Qlib 标准证券代码，例如 SH600000。
     stock_code TEXT NOT NULL, -- 券商六位证券代码。
@@ -506,4 +501,4 @@ class SQLiteStateDatabase:
         finally:
             connection.close()
 
-# AI_GENERATE_END ------------
+# AI_GENERATE_END -------------

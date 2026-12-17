@@ -1,4 +1,4 @@
-# AI_GENERATE_START---- ----------------------------------
+# AI_GENERATE_START----- ----------------------------------
 
 from __future__ import annotations
 
@@ -21,7 +21,7 @@ from stock_trading.config import AppConfig
 from stock_trading.market.domain import trade_dates
 from stock_trading.research.config import StrategySpec
 from stock_trading.state.store import ORDER_ACTIVE_STATUSES, StateStore
-from stock_trading.trading.strategy import permission_scope, affordable_quantity, select_execution_price
+from stock_trading.trading.strategy import affordable_quantity, select_execution_price
 
 SHANGHAI_ZONE = ZoneInfo("Asia/Shanghai")
 
@@ -382,9 +382,6 @@ class OrderExecutionOrchestrator:
             )
         except BrokerRejectedError as error:
             self._state_store.finish_real_order(client_order_id, "REJECTED", error_message=str(error))
-            scope = permission_scope(instrument)
-            if scope and _is_permission_denial(str(error)):
-                self._save_permission(scope, "DENIED", "EXPLICIT_BROKER_REJECTION", str(error))
             LOGGER.warning("交易动作完成：动作=SUBMIT_ORDER；clientOrderId=%s；结果=REJECTED；原因=%s", client_order_id, error)
             return self._required_intent(client_order_id)
         except Exception as error:
@@ -392,9 +389,6 @@ class OrderExecutionOrchestrator:
             LOGGER.error("交易动作完成：动作=SUBMIT_ORDER；clientOrderId=%s；结果=UNKNOWN；原因=%s", client_order_id, error, exc_info=True)
             return self._required_intent(client_order_id)
         self._state_store.finish_real_order(client_order_id, "SUBMITTED", broker_order_id=broker_order_id)
-        scope = permission_scope(instrument)
-        if scope:
-            self._save_permission(scope, "ALLOWED", "ACCEPTED_ORDER", f"券商委托号={broker_order_id}")
         LOGGER.info("交易动作完成：动作=SUBMIT_ORDER；clientOrderId=%s；brokerOrderId=%s；结果=SUBMITTED", client_order_id, broker_order_id)
         return self._required_intent(client_order_id)
 
@@ -579,21 +573,6 @@ class OrderExecutionOrchestrator:
             created_at = created_at.replace(tzinfo=UTC)
         return max(0.0, (datetime.now(UTC) - created_at.astimezone(UTC)).total_seconds())
 
-    def _save_permission(
-        self, scope: str, status: str, evidence_type: str, evidence_detail: str
-    ) -> None:
-        self._state_store.save_broker_permissions(
-            [
-                {
-                    "scope": scope,
-                    "status": status,
-                    "evidenceType": evidence_type,
-                    "evidenceDetail": evidence_detail[:300],
-                    "observedAt": datetime.now(SHANGHAI_ZONE).isoformat(),
-                }
-            ]
-        )
-
     def _required_intent(self, client_order_id: str) -> dict[str, object]:
         intent = self._state_store.get_order_intent(client_order_id)
         if intent is None:
@@ -646,10 +625,4 @@ class OrderExecutionOrchestrator:
         }
 
 
-def _is_permission_denial(message: str) -> bool:
-    normalized = message.replace(" ", "")
-    return any(
-        keyword in normalized
-        for keyword in ("无权限", "没有权限", "未开通", "禁止交易", "不允许交易")
-    )
-# AI_GENERATE_END---- ----------------------------------
+# AI_GENERATE_END----- ----------------------------------

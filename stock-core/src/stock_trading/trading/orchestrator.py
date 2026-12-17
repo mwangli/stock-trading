@@ -1,4 +1,4 @@
-# AI_GENERATE_START---4---------- -----------------------------
+# AI_GENERATE_START---5---------- -----------------------------
 
 from __future__ import annotations
 
@@ -24,7 +24,6 @@ from stock_trading.trading.strategy import (
     PositionExitDecision,
     affordable_quantity,
     decide_position_exit,
-    permission_scope,
 )
 from stock_trading.market.domain import count_holding_trade_days, shanghai_now, trading_dates_between
 from stock_trading.trading.post_trade import BrokerOrderSyncService
@@ -213,10 +212,6 @@ class LiveTradingOrchestrator:
                     [],
                 )
 
-        permission_status = {
-            str(item["scope"]): str(item["status"])
-            for item in self._state_store.broker_permissions()
-        }
         stock_permission_status = {
             str(item["instrument"]): str(item["status"])
             for item in self._state_store.broker_stock_permissions()
@@ -255,13 +250,7 @@ class LiveTradingOrchestrator:
                     }
                 )
                 continue
-            scope = permission_scope(instrument)
-            stock_status = stock_permission_status.get(instrument)
-            if stock_status == "DENIED" or (
-                stock_status is None
-                and scope
-                and permission_status.get(scope) == "DENIED"
-            ):
+            if stock_permission_status.get(instrument) == "DENIED":
                 rejected.append(
                     {
                         "instrument": instrument,
@@ -451,4 +440,4 @@ class LiveTradingOrchestrator:
             "targets": [target] if target else [],
             "rejected": rejected,
         }
-# AI_GENERATE_END---4---------- -----------------------------
+# AI_GENERATE_END---5---------- -----------------------------
