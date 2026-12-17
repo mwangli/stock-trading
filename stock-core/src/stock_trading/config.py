@@ -1,4 +1,4 @@
-# AI_GENERATE_START------6----------- ---------------------------------------------------------
+# AI_GENERATE_START------7----------- ---------------------------------------------------------
 
 from __future__ import annotations
 
@@ -292,8 +292,6 @@ def load_project_environment() -> Path:
 
 def _load_env_files(project_dir: Path) -> None:
     env_files = sorted(project_dir.glob("*.env"), key=lambda path: path.name)
-    if not env_files:
-        LOGGER.warning("未找到环境变量文件：%s/*.env", project_dir)
     for env_file in env_files:
         try:
             lines = env_file.read_text(encoding="utf-8-sig").splitlines()
@@ -355,4 +353,4 @@ def _env_float(name: str, default: float) -> float:
         return float(value)
     except ValueError:
         raise ValueError(f"环境变量 {name} 必须是数字") from None
-# AI_GENERATE_END------6----------- ---------------------------------------------------------
+# AI_GENERATE_END------7----------- ---------------------------------------------------------
