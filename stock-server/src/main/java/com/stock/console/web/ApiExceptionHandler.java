@@ -2,7 +2,6 @@
 
 package com.stock.console.web;
 
-import com.stock.console.agent.DevelopmentTaskConflictException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpStatus;
@@ -18,11 +17,6 @@ import org.springframework.web.multipart.MaxUploadSizeExceededException;
 public class ApiExceptionHandler {
 
     private static final Logger LOGGER = LoggerFactory.getLogger(ApiExceptionHandler.class);
-
-    @ExceptionHandler(DevelopmentTaskConflictException.class)
-    public ResponseEntity<ApiResponse<Void>> conflict(DevelopmentTaskConflictException exception) {
-        return ResponseEntity.status(HttpStatus.CONFLICT).body(ApiResponse.error(exception.getMessage()));
-    }
 
     @ExceptionHandler(IllegalArgumentException.class)
     public ResponseEntity<ApiResponse<Void>> badRequest(IllegalArgumentException exception) {

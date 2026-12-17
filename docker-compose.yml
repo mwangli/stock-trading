@@ -41,8 +41,6 @@ services:
       STOCK_CORE_URL: http://stock-core:8765
       STOCK_CORE_TOKEN: ${STOCK_CORE_TOKEN:?Configure STOCK_CORE_TOKEN in the root environment}
       AGENT_ENABLED: "false"
-      GITHUB_AGENT_ENABLED: "false"
-      GITHUB_BRANCH: master
       JAVA_TOOL_OPTIONS: -Xms128m -Xmx512m -Duser.timezone=Asia/Shanghai
     volumes:
       - ${STOCK_DATA_DIR:-./data}:/runtime/data:ro
