@@ -57,7 +57,7 @@ bash .github/script/deploy.sh <SSH主机> all
 
 首次发布使用 `all`；后续可以将 `all` 改为 `stock-web`、`stock-server` 或 `stock-core`。SSH 主机可使用已配置的别名，主机指纹必须事先核验并写入 known_hosts。
 
-脚本在 `$HOME/stock-trading/source` 更新 `master`，校验其与本地提交一致，在服务器构建本地镜像并等待所选服务健康。部署前备份运行环境、Compose、Cron 和默认路径的 SQLite；失败时尝试恢复原配置和容器，不自动恢复数据库。成功后仅清理本项目未使用的旧镜像，保留上一版本，并将专属 Buildx 缓存限制为 2GB；历史备份不会自动删除。
+脚本在 `$HOME/stock-trading/source` 更新 `master`，校验其与本地提交一致，使用 Docker 传统构建器和本地基础镜像构建并等待所选服务健康。传统构建器已被 Docker 标记为弃用；基础镜像必须预先安装，构建依赖仍可能需要网络。部署前备份运行环境、Compose、Cron 和默认路径的 SQLite；失败时尝试恢复原配置和容器，不自动恢复数据库。成功后仅清理本项目未使用的旧镜像，保留上一版本；共享构建缓存不执行全局清理，历史备份不会自动删除。
 
 文档页加载变更发布 Web，后端索引变更发布 Server，无需为了页面更新重启 Core。发布不会暂停现有 Cron，不应在交易窗口内未经评估重启交易容器。
 

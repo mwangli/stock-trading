@@ -34,20 +34,19 @@ git -C "$source_dir" merge --ff-only FETCH_HEAD
 
 command -v docker >/dev/null
 docker compose version >/dev/null
-docker buildx version >/dev/null
 command -v crontab >/dev/null
 command -v python3 >/dev/null
-builder=stock-trading-build
-if ! docker buildx inspect "$builder" >/dev/null 2>&1; then
-  docker buildx create --name "$builder" --driver docker-container >/dev/null
-fi
-cleanup_build_cache() {
-  docker buildx prune --builder "$builder" --force --keep-storage 2GB || echo 'Project build cache cleanup failed.' >&2
-}
-trap cleanup_build_cache EXIT
 release_id="$(date -u +%Y%m%dT%H%M%SZ)-${revision:0:12}-$$"
 for module in "${modules[@]}"; do
-  docker buildx build --builder "$builder" --load \
+  case "$module" in
+    stock-core) bases=(python:3.12.0-slim) ;;
+    stock-server) bases=(maven:3.9.9-eclipse-temurin-17 eclipse-temurin:17-jre-jammy) ;;
+    stock-web) bases=(node:22.22.3-alpine nginx:1.27-alpine) ;;
+  esac
+  for image in "${bases[@]}"; do
+    docker image inspect "$image" >/dev/null || { echo "Missing local base image: $image" >&2; exit 1; }
+  done
+  DOCKER_BUILDKIT=0 docker build --pull=false \
     --tag "stock-trading/$module:$release_id" \
     --file "$source_dir/$module/Dockerfile" "$source_dir"
 done
