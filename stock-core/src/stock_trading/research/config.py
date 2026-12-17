@@ -1,4 +1,4 @@
-# AI_GENERATE_START-----5----------- ----------
+# AI_GENERATE_START-----6----------- ----------
 
 from __future__ import annotations
 
@@ -48,6 +48,7 @@ class ModelSpec:
     required_fields: tuple[str, ...]
     strategy: StrategySpec
     conditional_return_target: str = "raw"
+    training_label_contract: str | None = None
 
     def prepared_dir(self, root: Path) -> Path:
         return root / self.dataset_id
@@ -57,6 +58,8 @@ class ModelSpec:
 
     @property
     def label_horizon(self) -> int:
+        if self.training_objective == "direction":
+            return 1
         exit_span = 3 if "dynamic-holding-value" in self.strategy.label_contract else 1
         return self.strategy.execution_date_offset + exit_span
 
@@ -66,7 +69,7 @@ class ModelSpec:
 
     @property
     def label_description(self) -> str:
-        return self.strategy.label_contract
+        return self.training_label_contract or self.strategy.label_contract
 
 
 L1_STRATEGY = StrategySpec(
@@ -162,6 +165,23 @@ _L1_MODELS = _models_for_level(
     "DailyAlpha158Basic",
     ("daily", "basic", "factor"),
     L1_STRATEGY,
+)
+L1_DIRECTION_LINEAR_MODEL = ModelSpec(
+    model_id="L1_daily_DirectionLinear",
+    data_level="L1",
+    dataset_id="L1_daily",
+    algorithm="LogisticRegression",
+    feature_frequency="daily",
+    feature_set="DailyAlpha158Basic",
+    business_description="日线收盘信号的次日涨跌方向横截面线性排序模型",
+    algorithm_parameters={"C": 1, "max_iter": 1000, "random_state": 20261030},
+    training_objective="direction",
+    required_fields=("daily", "basic", "factor"),
+    strategy=L1_STRATEGY,
+    training_label_contract=(
+        "T+1 close vs T close; exclude flat, missing, suspended, "
+        "unknown or changed factor"
+    ),
 )
 L1_RANKING_MODEL = ModelSpec(
     model_id="L1_daily_LightGBMRank",
@@ -262,6 +282,7 @@ L2_ENSEMBLE_MODEL = ModelSpec(
 
 MODEL_SPECS = (
     *_L1_MODELS,
+    L1_DIRECTION_LINEAR_MODEL,
     L1_RANKING_MODEL,
     L1_ENSEMBLE_MODEL,
     *_L2_MODELS,
@@ -353,7 +374,7 @@ def strategy_contract_hash(spec: ModelSpec) -> str:
 
 
 def expected_label_contract(spec: ModelSpec) -> str:
-    return f"{spec.strategy.strategy_id}:{spec.strategy.label_contract}"
+    return f"{spec.strategy.strategy_id}:{spec.label_description}"
 
 
 def trading_time_contract(spec: ModelSpec) -> dict[str, object]:
@@ -364,4 +385,4 @@ def expected_qlib_contract(spec: ModelSpec) -> str:
     return f"{QLIB_CONTRACT_VERSION}:{spec.dataset_id}:{strategy_contract_hash(spec)}"
 
 
-# AI_GENERATE_END-----5----------- ----------
+# AI_GENERATE_END-----6----------- ----------
