@@ -1,8 +1,7 @@
-# AI_GENERATE_START- ----
+# AI_GENERATE_START- -----
+
 from __future__ import annotations
 
-from contextlib import contextmanager
-from collections.abc import Iterator
 import logging
 from datetime import date
 
@@ -23,20 +22,6 @@ from stock_trading.utils.logging_utils import log_context
 
 LOGGER = logging.getLogger(__name__)
 COLLECTION_LEVELS = {1: ("daily",), 2: ("minute5",), 3: ("minute1",)}
-
-
-
-@contextmanager
-def _record_task(store: StateStore, task_type: str, business_date: date) -> Iterator[None]:
-    """记录一次完整工作流；异常原样向上传递。"""
-    business_key = store.start_task(task_type, business_date)
-    try:
-        yield
-    except BaseException as error:
-        store.finish_task(business_key, False, error)
-        raise
-    store.finish_task(business_key, True)
-
 
 
 def collect_workflow(
@@ -454,4 +439,4 @@ def derive_workflow(
 def _minute5_date_batches(dates: list[date]) -> list[list[date]]:
     """BaoStock 单连接按完整日期范围查询，避免按年度重复请求和写盘。"""
     return [dates] if dates else []
-# AI_GENERATE_END- ----
+# AI_GENERATE_END- -----
