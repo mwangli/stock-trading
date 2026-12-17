@@ -13,7 +13,11 @@ RUN apt-get update \
 WORKDIR /opt/stock-core
 COPY stock-core/pyproject.toml stock-core/uv.lock ./
 COPY stock-core/src ./src
-RUN pip install --no-cache-dir uv && uv sync --frozen --no-dev
+ARG PYPI_INDEX_URL=https://pypi.org/simple
+ARG PYPI_FILES_URL=https://files.pythonhosted.org
+RUN pip install --no-cache-dir --index-url "$PYPI_INDEX_URL" uv \
+    && sed -i "s|https://pypi.org/simple|$PYPI_INDEX_URL|g; s|https://files.pythonhosted.org|$PYPI_FILES_URL|g" uv.lock \
+    && UV_DEFAULT_INDEX="$PYPI_INDEX_URL" uv sync --frozen --no-dev
 ENV PATH="/opt/stock-core/.venv/bin:$PATH"
 WORKDIR /runtime
 EXPOSE 8765

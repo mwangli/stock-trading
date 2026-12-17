@@ -46,7 +46,12 @@ for module in "${modules[@]}"; do
   for image in "${bases[@]}"; do
     docker image inspect "$image" >/dev/null || { echo "Missing local base image: $image" >&2; exit 1; }
   done
-  DOCKER_BUILDKIT=0 docker build --pull=false \
+  build_args=()
+  if [ "$module" = stock-core ]; then
+    build_args+=(--build-arg PYPI_INDEX_URL=https://pypi.tuna.tsinghua.edu.cn/simple)
+    build_args+=(--build-arg PYPI_FILES_URL=https://pypi.tuna.tsinghua.edu.cn)
+  fi
+  DOCKER_BUILDKIT=0 docker build --pull=false "${build_args[@]}" \
     --tag "stock-trading/$module:$release_id" \
     --file "$source_dir/$module/Dockerfile" "$source_dir"
 done
