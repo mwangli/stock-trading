@@ -19,6 +19,7 @@ import {
   CheckOutlined,
   DesktopOutlined,
   FileTextOutlined,
+  DatabaseOutlined,
   FundProjectionScreenOutlined,
   HistoryOutlined,
   HolderOutlined,
@@ -43,6 +44,7 @@ const { Header, Content, Sider } = Layout;
 const DEFAULT_MENU_ORDER = [
   '/dashboard',
   '/market',
+  '/dataQuality',
   '/stockInformation',
   '/historyOrders',
   '/tradeRecords',
@@ -191,6 +193,7 @@ const DesktopLayout: React.FC = () => {
   const menuItems = useMemo<SidebarMenuItem[]>(() => [
     { key: '/dashboard', icon: <DesktopOutlined />, label: t('layout.dashboard') },
     { key: '/market', icon: <StockOutlined />, label: t('layout.market') },
+    { key: '/dataQuality', icon: <DatabaseOutlined />, label: t('layout.dataQuality') },
     { key: '/stockInformation', icon: <StockOutlined />, label: t('layout.stockInformation') },
     { key: '/historyOrders', icon: <HistoryOutlined />, label: t('layout.historyOrders') },
     { key: '/tradeRecords', icon: <LineChartOutlined />, label: t('layout.tradeRecords') },
@@ -291,6 +294,7 @@ const DesktopLayout: React.FC = () => {
   const pageTitles: Record<string, string> = {
     '/dashboard': t('layout.pageTitles.dashboard'),
     '/market': t('layout.pageTitles.market'),
+    '/dataQuality': t('layout.dataQuality'),
     '/stockInformation': t('layout.pageTitles.stockInformation'),
     '/historyOrders': t('layout.pageTitles.historyOrders'),
     '/tradeRecords': t('layout.pageTitles.tradeRecords'),

@@ -1,0 +1,30 @@
+/* AI_GENERATE_START */
+.data-quality-page { display: grid; gap: 16px; min-width: 0; }
+.data-quality-summary { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)) minmax(240px, 1.4fr); border: 1px solid var(--border-color); background: var(--panel-bg); }
+.data-quality-summary > div { display: grid; align-content: start; gap: 8px; min-width: 0; padding: 16px; border-right: 1px solid var(--border-color); }
+.data-quality-summary > div:last-child { border-right: 0; }
+.data-quality-summary span, .data-quality-note { color: var(--text-secondary); font-size: 14px; line-height: 1.5; }
+.data-quality-summary strong { color: var(--text-primary); font-size: 18px; line-height: 1.5; overflow-wrap: anywhere; }
+.data-quality-coverage strong { font-size: 14px; }
+.data-quality-note { margin: 0; }
+.data-quality-details { min-width: 0; border: 1px solid var(--border-color); background: var(--panel-bg); }
+.data-quality-details h2 { margin: 0; padding: 14px 16px; border-bottom: 1px solid var(--border-color); color: var(--text-primary); font-size: 16px; }
+.data-quality-table-scroll { overflow-x: auto; }
+.data-quality-table-scroll table { width: 100%; min-width: 520px; border-collapse: collapse; text-align: left; font-size: 14px; line-height: 1.5; }
+.data-quality-table-scroll th, .data-quality-table-scroll td { padding: 14px 16px; border-bottom: 1px solid var(--border-color); vertical-align: top; overflow-wrap: anywhere; }
+.data-quality-table-scroll thead th { background: var(--panel-muted); color: var(--text-secondary); font-weight: 600; }
+.data-quality-table-scroll tbody th { color: var(--text-primary); font-weight: 600; }
+.data-quality-table-scroll tbody td { color: var(--text-primary); }
+.data-quality-table-scroll tbody tr:last-child > * { border-bottom: 0; }
+.data-quality-message { padding: 16px; color: var(--text-secondary); font-size: 14px; }
+@media (max-width: 900px) {
+  .data-quality-summary { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .data-quality-summary > div:nth-child(2) { border-right: 0; }
+  .data-quality-summary > div:nth-child(-n + 2) { border-bottom: 1px solid var(--border-color); }
+}
+@media (max-width: 420px) {
+  .data-quality-summary { grid-template-columns: 1fr; }
+  .data-quality-summary > div { border-right: 0; border-bottom: 1px solid var(--border-color); }
+  .data-quality-summary > div:last-child { border-bottom: 0; }
+}
+/* AI_GENERATE_END */

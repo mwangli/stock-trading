@@ -9,12 +9,11 @@ import DesktopLayout from './layouts/DesktopLayout';
 
 const Dashboard = lazy(() => import('./pages/dashboard'));
 const Market = lazy(() => import('./pages/market'));
+const DataQuality = lazy(() => import('@shared/components/DataQuality'));
 const StockInformation = lazy(() => import('./pages/stockInformation'));
 const HistoryOrders = lazy(() => import('./pages/historyOrders'));
 const TradeRecords = lazy(() => import('./pages/tradeRecords'));
 const ModelInfo = lazy(() => import('./pages/modelInfo'));
-const TradeRecordDemos = lazy(() => import('./pages/tradeRecordDemos'));
-const UiStyleDemos = lazy(() => import('./pages/uiStyleDemos'));
 const Logs = lazy(() => import('./pages/logs'));
 const AgentConversation = lazy(() => import('./pages/agentConversation'));
 const Documentation = lazy(() => import('./pages/documentation'));
@@ -40,21 +39,17 @@ const PublicOnlyRoute = () => {
   return user ? <Navigate to="/dashboard" replace /> : <Login />;
 };
 
-const LocalUiStyleDemos = () => (
-  import.meta.env.DEV ? <UiStyleDemos /> : <Navigate to="/login" replace />
-);
-
 const DesktopApp = () => (
   <div className="desktop-app h-full">
     <Suspense fallback={fallback}>
       <Routes>
         <Route path="/login" element={<PublicOnlyRoute />} />
-        <Route path="/uiStyleDemos" element={<LocalUiStyleDemos />} />
         <Route path="/" element={<ProtectedRoute />}>
           <Route element={<DesktopLayout />}>
             <Route index element={<Navigate to="/dashboard" replace />} />
             <Route path="dashboard" element={<Dashboard />} />
             <Route path="market" element={<Market />} />
+            <Route path="dataQuality" element={<DataQuality />} />
             <Route path="stockInformation" element={<StockInformation />} />
             <Route path="historyOrders" element={<HistoryOrders />} />
             <Route path="tradeRecords" element={<TradeRecords />} />
@@ -62,7 +57,6 @@ const DesktopApp = () => (
             <Route path="researchRecords" element={<Navigate to="/modelInfo" replace />} />
             <Route path="commands" element={<Commands />} />
             <Route path="orderRecords" element={<Navigate to="/tradeRecords" replace />} />
-            <Route path="tradeRecordDemos" element={<TradeRecordDemos />} />
             <Route path="modelOperations" element={<Navigate to="/modelInfo" replace />} />
             <Route path="agentConversation" element={<AgentConversation />} />
             <Route path="logs" element={<Logs />} />

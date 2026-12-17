@@ -53,8 +53,6 @@ const MobileApp = () => (
             <Route path="modelInfo" element={<Navigate to="/dashboard" replace />} />
             <Route path="orderRecords" element={<Navigate to="/tradeRecords" replace />} />
             <Route path="modelOperations" element={<Navigate to="/dashboard" replace />} />
-            <Route path="tradeRecordDemos" element={<Navigate to="/dashboard" replace />} />
-            <Route path="uiStyleDemos" element={<Navigate to="/dashboard" replace />} />
             <Route path="docs/*" element={<Navigate to="/dashboard" replace />} />
             <Route path="adaptiveStrategy" element={<Navigate to="/dashboard" replace />} />
             <Route path="realTrading" element={<Navigate to="/dashboard" replace />} />

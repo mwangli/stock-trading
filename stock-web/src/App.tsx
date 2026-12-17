@@ -16,11 +16,10 @@ const PageFallback = (
 
 function WebApp() {
   const platform = usePlatform();
-  const isLocalUiStyleDemo = import.meta.env.DEV && window.location.pathname === '/uiStyleDemos';
   return (
     <Router>
       <Suspense fallback={PageFallback}>
-        {platform === 'mobile' && !isLocalUiStyleDemo ? <MobileApp /> : <DesktopApp />}
+        {platform === 'mobile' ? <MobileApp /> : <DesktopApp />}
       </Suspense>
     </Router>
   );
