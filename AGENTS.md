@@ -120,18 +120,14 @@ stock-trading4/
 - 收盘后由 `stock after-close` 串行执行数据采集、派生、准备和排名；`stock order-review` 依次同步券商事实与评价已实现收益。线上入口统一提交到 Python 执行器，重训请求留给本地研究处理。
 - 操作系统只负责按时调用命令，券商负责交易时间、资金、权限及订单合法性的最终判断。
 
-## CI/CD 自动部署
+## SSH 部署
 
-- 项目通过 GitHub Actions 统一构建和部署，工作流定义在 `.github/workflows/ci-cd.yml`。
-- 用户提到推送、发布、构建或服务器部署时，默认通过 GitHub CI/CD 完成；优先采用提交并推送 TAG 触发，不在本地执行 Maven 构建、运行 jar 或使用 Docker 构建、部署。具体触发条件以现行工作流为准；不支持 TAG 触发时应明确说明，不能声称已通过 TAG 发布。
-- `push master` 或推送 `stock-trading/v*` TAG 自动触发完整链路：Python wheel + Java jar + Web dist 构建 → ACR 镜像 push → 生产服务器 docker compose 滚动重启；两种推送分别触发流水线。
-- PR 合入前也跑相同语法/构建检查，但不推送镜像也不影响生产；生产部署仅由 `master` 或 `stock-trading/v*` TAG 触发。
-- 也可在 GitHub Actions 页面手动 Run workflow，勾选 `deploy=true` 触发，可指定仅构建单个模块。
-- 部署环境凭据通过 GitHub `environment: production` 管理（`ACR_REGISTRY`、`ACR_USERNAME`、`ACR_PASSWORD`、`SERVER_HOST`、`SERVER_USER`、`SERVER_PASSWORD`、`SERVER_PORT`、`SERVER_FINGERPRINT`）。
-- 服务器侧部署流程由 `.github/script/deploy-images.sh` 驱动：备份 `.env` 和 SQLite → docker login ACR → 替换镜像 tag → `docker compose up -d --no-build --no-deps --wait` → 安装/更新 cron。
-- **禁止**在服务器上直接 `git pull` 或手动 `docker compose build`，代码仓库不在服务器上保留；所有变更必须通过 GitHub Actions 进入生产。
-- 紧急恢复：每次部署的 `/root/stock-trading/releases/<sha>-<run_id>-<run_attempt>/previous/` 保留该次部署前的 `.env`、`docker-compose.yml` 和 `trading.db` 备份；历史部署可能仍使用 `<sha>/previous/`。可选择对应备份回退并 `docker compose up -d`。
-- 部署后容器仍从服务器挂载的 `.env` 读取运行参数（含券商凭据、激活模型等），镜像只带可执行文件，不含敏感信息。
+- 发布前须获得当前请求的明确授权；将 `master` 提交推送后，通过 `.github/script/deploy.sh` 连接服务器，校验主机身份并拉取同一提交。
+- 服务器源码位于 `$HOME/stock-trading/source`，运行根仍为 `$HOME/stock-trading`；通过 Docker Buildx 本地构建镜像，不使用 GitHub Actions 或阿里云镜像仓库。
+- 首次发布使用 `all`，后续可选择单个模块；发布 Core 时更新 Cron，页面修改不要求重启交易容器。
+- 每次切换前备份 `.env`、Compose、Cron 和默认路径的 SQLite；失败时尝试恢复配置和容器，不自动覆盖在线数据库。备份保留在 `releases/<发布标识>/previous/`，历史备份不自动删除。
+- 发布成功后仅清理本项目未使用的旧版本镜像，保留切换前镜像；项目专属 Buildx 缓存限制为 2GB，不使用全局 Docker 清理。
+- 部署后核对容器镜像、创建时间与健康状态；部署不会暂停既有 Cron。容器从服务器根 `.env` 读取运行参数，凭据不进入源码或镜像。
 
 ## 模型激活流程
 

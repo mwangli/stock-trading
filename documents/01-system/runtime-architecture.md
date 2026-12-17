@@ -14,14 +14,14 @@ source_paths:
   - master@stock-core/src/stock_trading/runtime/jobs.py
   - master@.github/config/stock-trading.cron
   - master@.github/script/scheduler.sh
-  - master@.github/workflows/ci-cd.yml
+  - master@.github/script/install-release.sh
 ---
 
 # 运行架构与组件边界
 
 ## 线上三个容器
 
-服务器沿 `master` 的 GitHub CI/CD 构建镜像，使用根 `docker-compose.yml` 部署三个服务。旧的“两容器 Web 旁挂宿主机独立 Python Wheel”不能继续作为默认安装架构。
+服务器通过 SSH 拉取 `master` 并在本机构建镜像，使用根 `docker-compose.yml` 部署三个服务。旧的“两容器 Web 旁挂宿主机独立 Python Wheel”不能继续作为默认安装架构。
 
 | 服务 | 容器内入口 | 数据与网络边界 |
 |---|---|---|
@@ -79,7 +79,7 @@ Web 登录使用 Session，写请求校验 CSRF；登录还检查同源来源。
 
 ## 目录、发布与失败边界
 
-Linux 宿主机运行根为 `$HOME/stock-trading`，包含 `data/`、`releases/`、`config/` 和 `*.env`；容器内核心运行根为 `/runtime`。模型包自己的版本目录是运行数据中的 `data/releases/`，不要与宿主机代码/部署配置的 `releases/` 混淆。
+Linux 宿主机运行根为 `$HOME/stock-trading`，包含 `source/`、`data/`、`releases/`、`config/` 和 `*.env`；容器内核心运行根为 `/runtime`。模型包自己的版本目录是运行数据中的 `data/releases/`，不要与宿主机代码/部署配置的 `releases/` 混淆。
 
 - 业务失败写入任务状态，不伪造后续步骤完成；`after-close` 在采集部分完成时不继续生成排名。
 - 模型导入校验文件哈希、源码、依赖和交易/研究合同；已有线上行情只补缺，不用本地包覆盖已有事实，导入后必须生成新排名。

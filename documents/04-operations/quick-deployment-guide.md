@@ -12,8 +12,8 @@ source_paths:
   - master@stock-core/uv.lock
   - master@stock-core/src/stock_trading/config.py
   - master@stock-core/src/stock_trading/runtime/catalog.py
-  - master@.github/workflows/ci-cd.yml
-  - master@.github/script/deploy-images.sh
+  - master@.github/script/deploy.sh
+  - master@.github/script/install-release.sh
   - master@docker-compose.yml
 ---
 
@@ -43,21 +43,23 @@ Linux 使用 `.venv/bin/python` 和 `.venv/bin/stock`。依赖事实源为 `stoc
 - 根 `*.env` 只放本机环境；账号、密码、Token、股东账号、Cookie 与签名不得写入文档、数据库、日志或版本库。
 - 本地与服务器的数据和状态支持双向同步；同步状态库前需确认命令范围与覆盖语义。
 
-服务器 Compose 在宿主运行根读取 `.env`。至少配置 `CONSOLE_PASSWORD_HASH` 与独立、至少 32 字符的 `STOCK_CORE_TOKEN`；镜像地址为 `STOCK_WEB_IMAGE`、`STOCK_SERVER_IMAGE`、`STOCK_CORE_IMAGE`。控制台凭据与券商凭据分开，禁止直接复制密码值到验收输出。
+服务器 Compose 在宿主运行根读取 `.env`。至少配置 `CONSOLE_PASSWORD_HASH` 与独立、至少 32 字符的 `STOCK_CORE_TOKEN`；部署脚本更新所选服务的 `STOCK_WEB_IMAGE`、`STOCK_SERVER_IMAGE` 或 `STOCK_CORE_IMAGE`。控制台凭据与券商凭据分开，禁止直接复制密码值到验收输出。
 
 ## 3. 标准服务器发布
 
-沿现有 `.github/workflows/ci-cd.yml`：
+发布前将选定提交推送到 `master`，并配置本机 SSH 主机身份验证，以及服务器访问同一 Git 仓库的凭据。服务器须具备 Git、Docker Compose、Buildx、Python 3、flock 和 crontab，且需要可访问构建依赖及基础镜像。
 
-1. 审查并提交本次改动，推送统一维护分支 `master`。
-2. Push CI 执行 Python 语法/Wheel、Java 包、Web 构建及桌面检查；这一步本身不部署。
-3. 手工触发工作流，设置 `deploy=true`，`modules` 选择 `stock-web`、`stock-server`、`stock-core` 或 `all`。
-4. GitHub Runner 构建镜像并推到已配置仓库；镜像标签为完整提交 SHA。
-5. 部署脚本在服务器拉取指定镜像，更新 Compose、等待健康，并输出实际容器镜像、创建时间和健康状态。
+从本地 Git Bash 在仓库中执行：
 
-初次部署要求 `all` 并预先准备根 `.env`；后续按模块发布。文档页加载变更发布 Web，后端索引变更发布 Server，无需为了页面更新重启 Core。每次发布会保留该发布目录的 `previous` 备份；当前脚本不支持在同一发布 SHA 下反复创建该备份，不能将工作流重跑当作无条件幂等操作。
+```bash
+bash .github/script/deploy.sh <SSH主机> all
+```
 
-不使用“本机构建后上传服务器手工构建”的旁路。环境、镜像仓库、主机身份校验和访问权限由既有 GitHub production 配置提供，不把凭据写入源码。
+首次发布使用 `all`；后续可以将 `all` 改为 `stock-web`、`stock-server` 或 `stock-core`。SSH 主机可使用已配置的别名，主机指纹必须事先核验并写入 known_hosts。
+
+脚本在 `$HOME/stock-trading/source` 更新 `master`，校验其与本地提交一致，在服务器构建本地镜像并等待所选服务健康。部署前备份运行环境、Compose、Cron 和默认路径的 SQLite；失败时尝试恢复原配置和容器，不自动恢复数据库。成功后仅清理本项目未使用的旧镜像，保留上一版本，并将专属 Buildx 缓存限制为 2GB；历史备份不会自动删除。
+
+文档页加载变更发布 Web，后端索引变更发布 Server，无需为了页面更新重启 Core。发布不会暂停现有 Cron，不应在交易窗口内未经评估重启交易容器。
 
 ## 4. 数据与模型首次就绪
 
