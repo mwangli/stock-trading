@@ -69,7 +69,7 @@ stock-trading4/
 
 ## Python 规范
 
-- Python 版本为 `3.11` 至 `3.12`，依赖以 `stock-core/pyproject.toml` 为唯一事实源，镜像使用 `stock-core/uv.lock` 安装。
+- Python 版本统一为 `3.12.0`，依赖以 `stock-core/pyproject.toml` 为唯一事实源，镜像使用 `stock-core/uv.lock` 安装。
 - 使用类型标注、`dataclass`、`Decimal`、`date/datetime` 和结构化 DTO；资金、价格、数量不得用无约束字符串表达。
 - `market` 负责外部行情和不可变原始事实；`research` 负责研究制品；`broker` 只负责已验证协议；`state` 负责持久化；`trading` 负责编排和安全边界。
 - 不增加消息队列、数据库服务、工作流引擎或独立模型服务；跨容器调用仅使用 Python 固定业务命令内网接口，禁止任意 Shell、Docker socket 和 Java 重写业务规则。

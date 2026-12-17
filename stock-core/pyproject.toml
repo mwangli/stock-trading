@@ -6,7 +6,7 @@ build-backend = "setuptools.build_meta"
 name = "stock-trading"
 version = "0.1.83"
 description = "Minimal A-share T+1 model research and trading application"
-requires-python = ">=3.11,<3.13"
+requires-python = "==3.12.0"
 dependencies = [
     "baostock==0.9.4",
     "pandas>=2.2,<4",

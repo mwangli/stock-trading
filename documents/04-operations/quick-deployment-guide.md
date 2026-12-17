@@ -23,11 +23,11 @@ source_paths:
 
 ## 1. 本地准备
 
-在 `master` 源码根目录使用 Python 3.11–3.12，推荐 3.12：
+在 `master` 源码根目录使用 Python 3.12.0：
 
 ```powershell
-uv python install 3.12
-uv venv --python 3.12 .venv
+uv python install 3.12.0
+uv venv --python 3.12.0 .venv
 uv pip install --python .venv/Scripts/python.exe -e ./stock-core
 .venv/Scripts/stock.exe --help
 ```

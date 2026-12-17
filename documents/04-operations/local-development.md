@@ -24,11 +24,11 @@ source_paths:
 
 ## Python 环境与运行根
 
-在源码根目录准备 Python 3.12；依赖以 `stock-core/pyproject.toml` 为准：
+在源码根目录准备 Python 3.12.0；依赖以 `stock-core/pyproject.toml` 为准：
 
 ```powershell
-uv python install 3.12
-uv venv --python 3.12 .venv
+uv python install 3.12.0
+uv venv --python 3.12.0 .venv
 uv pip install --python .venv/Scripts/python.exe -e ./stock-core
 .venv/Scripts/stock.exe --help
 ```
