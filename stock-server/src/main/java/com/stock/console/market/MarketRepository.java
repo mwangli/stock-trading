@@ -40,23 +40,6 @@ public class MarketRepository {
     private static final String BASIC_HISTORY_PATTERN = "derived/basic/code=*/indicators.parquet";
     private static final String LEGACY_DAILY_BASIC_PATTERN = "daily_basic/trade_date=*/indicators.parquet";
     private static final String TRADING_CALENDAR_PATTERN = DAILY_PATTERN;
-    private static final String ACTIVE_MODEL_METADATA_SQL = """
-            SELECT runtime.model_id, latest.prediction_date, latest.execution_date
-            FROM (SELECT 1 AS singleton) AS one
-            LEFT JOIN trading.runtime_model AS runtime ON runtime.singleton = one.singleton
-            LEFT JOIN trading.model_version AS version
-                ON version.model_id = runtime.model_id AND version.artifact_hash = runtime.artifact_hash
-            LEFT JOIN LATERAL (
-                SELECT prediction_date, execution_date
-                FROM trading.prediction_rank AS prediction
-                WHERE prediction.model_version_id = version.id
-                  AND prediction.ranking_contract_version = 'full-cross-sectional-rank-v1'
-                  AND prediction.contract_version = 'full-cross-sectional-rank-v4'
-                  AND prediction.execution_date IS NOT NULL AND prediction.execution_date <> ''
-                ORDER BY prediction_date DESC, execution_date DESC
-                LIMIT 1
-            ) AS latest ON true
-            """;
     private final ConsoleProperties properties;
     private volatile String latestDailyDateSource;
     private volatile long latestDailyDateModified = Long.MIN_VALUE;
@@ -220,8 +203,26 @@ public class MarketRepository {
             try (var statement = connection.createStatement()) {
                 statement.execute("ATTACH '" + path + "' AS trading (TYPE sqlite, READ_ONLY)");
             }
+            String metadataSql = """
+                    SELECT runtime.model_id, prediction.prediction_date, prediction.execution_date
+                    FROM (SELECT 1 AS singleton) AS one
+                    LEFT JOIN runtime_model AS runtime ON runtime.singleton = one.singleton
+                    LEFT JOIN model_version AS version
+                        ON version.model_id = runtime.model_id AND version.artifact_hash = runtime.artifact_hash
+                    LEFT JOIN prediction_rank AS prediction ON prediction.id = (
+                        SELECT id FROM prediction_rank
+                        WHERE model_version_id = version.id
+                          AND ranking_contract_version = 'full-cross-sectional-rank-v1'
+                          AND contract_version = 'full-cross-sectional-rank-v4'
+                          AND execution_date IS NOT NULL AND execution_date <> ''
+                        ORDER BY prediction_date DESC, execution_date DESC
+                        LIMIT 1
+                    )
+                    """;
             Map<String, Object> metadata;
-            try (PreparedStatement statement = connection.prepareStatement(ACTIVE_MODEL_METADATA_SQL)) {
+            String stateUrl = "jdbc:sqlite:" + properties.tradingDb().toAbsolutePath().normalize().toUri() + "?mode=ro";
+            try (Connection state = DriverManager.getConnection(stateUrl);
+                    PreparedStatement statement = state.prepareStatement(metadataSql)) {
                 metadata = rows(statement).get(0);
             }
             Map<String, Object> result = emptyInstrumentPage(page, pageSize, null);
@@ -303,15 +304,17 @@ public class MarketRepository {
                           AND (? = '' OR permission_status = ?)
                     )
                     """;
-            try (PreparedStatement count = connection.prepareStatement(common + "SELECT count(*) AS total FROM filtered");
-                 PreparedStatement data = connection.prepareStatement(common
-                         + "SELECT * FROM filtered ORDER BY code LIMIT ? OFFSET ?")) {
-                bindActiveFilter(count, dailyBasic, instruments, daily, latest, metadata,
+            try (PreparedStatement filtered = connection.prepareStatement(
+                    "CREATE TEMP TABLE active_filtered AS " + common + "SELECT * FROM filtered")) {
+                bindActiveFilter(filtered, dailyBasic, instruments, daily, latest, metadata,
                         value, minPrice, maxPrice, scope, status);
-                int next = bindActiveFilter(data, dailyBasic, instruments, daily, latest, metadata,
-                        value, minPrice, maxPrice, scope, status);
-                data.setInt(next++, pageSize);
-                data.setLong(next, ((long) page - 1) * pageSize);
+                filtered.execute();
+            }
+            try (PreparedStatement count = connection.prepareStatement("SELECT count(*) AS total FROM active_filtered");
+                    PreparedStatement data = connection.prepareStatement(
+                            "SELECT * FROM active_filtered ORDER BY code LIMIT ? OFFSET ?")) {
+                data.setInt(1, pageSize);
+                data.setLong(2, ((long) page - 1) * pageSize);
                 result.put("total", ((Number) rows(count).get(0).get("total")).longValue());
                 result.put("items", rows(data));
             }
@@ -338,14 +341,6 @@ public class MarketRepository {
         String instruments = basicSource();
         try (Connection connection = open()) {
             String daily = qualityDailySource();
-            if (daily != null) {
-                try (PreparedStatement statement = connection.prepareStatement(
-                        "SELECT max(CAST(trade_date AS DATE)) AS latest_date "
-                                + "FROM read_parquet(?, hive_partitioning = true)")) {
-                    statement.setString(1, daily);
-                    result.put("dailyLatestDate", dateString(rows(statement).get(0).get("latest_date")));
-                }
-            }
             if (instruments != null) {
                 try (PreparedStatement statement = connection.prepareStatement(
                         "SELECT max(CAST(snapshot_date AS DATE)) AS snapshot_date FROM read_parquet(?)")) {
@@ -362,34 +357,59 @@ public class MarketRepository {
                             WHERE security_type = '1' AND code IS NOT NULL AND code <> ''
                               AND (ipo_date IS NULL OR CAST(ipo_date AS DATE) <= CAST(? AS DATE))
                               AND (out_date IS NULL OR CAST(out_date AS DATE) >= CAST(? AS DATE))
-                        ), available AS (
-                            SELECT DISTINCT code FROM read_parquet(?, hive_partitioning = true)
-                            WHERE CAST(trade_date AS DATE) = CAST(? AS DATE)
+                        ), daily AS MATERIALIZED (
+                            SELECT code, max(CAST(trade_date AS DATE)) AS latest_date,
+                                   bool_or(CAST(trade_date AS DATE) = CAST(? AS DATE)) AS available
+                            FROM read_parquet(?, hive_partitioning = true)
+                            GROUP BY code
                         )
-                        SELECT count(*) AS expected_count, count(available.code) AS available_count
-                        FROM expected LEFT JOIN available ON expected.code = available.code
+                        SELECT (SELECT max(latest_date) FROM daily) AS latest_date,
+                               count(*) AS expected_count,
+                               count(daily.code) FILTER (WHERE daily.available) AS available_count
+                        FROM expected LEFT JOIN daily ON expected.code = daily.code
                         """;
                 try (PreparedStatement statement = connection.prepareStatement(sql)) {
                     statement.setString(1, instruments);
                     statement.setString(2, reference.toString());
                     statement.setString(3, reference.toString());
-                    statement.setString(4, daily);
-                    statement.setString(5, reference.toString());
+                    statement.setString(4, reference.toString());
+                    statement.setString(5, daily);
                     Map<String, Object> counts = rows(statement).get(0);
                     long expected = ((Number) counts.get("expected_count")).longValue();
                     long available = ((Number) counts.get("available_count")).longValue();
+                    result.put("dailyLatestDate", dateString(counts.get("latest_date")));
                     result.put("expectedCount", expected);
                     result.put("availableCount", available);
                     result.put("missingCount", expected - available);
                 }
+            } else if (daily != null) {
+                try (PreparedStatement statement = connection.prepareStatement(
+                        "SELECT max(CAST(trade_date AS DATE)) AS latest_date "
+                                + "FROM read_parquet(?, hive_partitioning = true)")) {
+                    statement.setString(1, daily);
+                    result.put("dailyLatestDate", dateString(rows(statement).get(0).get("latest_date")));
+                }
             }
             if (Files.isRegularFile(properties.tradingDb())) {
-                String path = properties.tradingDb().toAbsolutePath().normalize().toString()
-                        .replace('\\', '/').replace("'", "''");
-                try (var statement = connection.createStatement()) {
-                    statement.execute("ATTACH '" + path + "' AS trading (TYPE sqlite, READ_ONLY)");
-                }
-                try (PreparedStatement statement = connection.prepareStatement(ACTIVE_MODEL_METADATA_SQL)) {
+                String url = "jdbc:sqlite:" + properties.tradingDb().toAbsolutePath().normalize().toUri() + "?mode=ro";
+                String sql = """
+                        SELECT runtime.model_id, prediction.prediction_date, prediction.execution_date
+                        FROM (SELECT 1 AS singleton) AS one
+                        LEFT JOIN runtime_model AS runtime ON runtime.singleton = one.singleton
+                        LEFT JOIN model_version AS version
+                            ON version.model_id = runtime.model_id AND version.artifact_hash = runtime.artifact_hash
+                        LEFT JOIN prediction_rank AS prediction ON prediction.id = (
+                            SELECT id FROM prediction_rank
+                            WHERE model_version_id = version.id
+                              AND ranking_contract_version = 'full-cross-sectional-rank-v1'
+                              AND contract_version = 'full-cross-sectional-rank-v4'
+                              AND execution_date IS NOT NULL AND execution_date <> ''
+                            ORDER BY prediction_date DESC, execution_date DESC
+                            LIMIT 1
+                        )
+                        """;
+                try (Connection state = DriverManager.getConnection(url);
+                        PreparedStatement statement = state.prepareStatement(sql)) {
                     Map<String, Object> metadata = rows(statement).get(0);
                     result.put("modelId", metadata.get("model_id"));
                     result.put("rankingDate", metadata.get("prediction_date"));
@@ -458,7 +478,8 @@ public class MarketRepository {
         if (source == null) {
             return null;
         }
-        Path directory = Path.of(source).getParent().getParent();
+        Path directory = properties.marketDir().resolve(
+                marketDirectoryAvailable("raw/daily") ? "raw/daily" : "daily");
         try (var partitions = Files.newDirectoryStream(directory, "code=*")) {
             for (Path partition : partitions) {
                 if (Files.isRegularFile(partition.resolve("bars.parquet"))) {
