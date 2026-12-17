@@ -36,10 +36,10 @@ source_paths:
 | `command` | Python 命令目录、提交、查询、日志和模型包上传 |
 | `operations`、`notification` | 数据源状态、日志/SSE 与通知读取 |
 | `documents` | Markdown 索引与搜索 |
-| `agent` | 可选运营问答与受限 GitHub 开发功能 |
+| `agent` | 可选的只读业务问答 |
 | `web` | `ApiResponse` 与异常响应 |
 
-生产 Compose 将 `AGENT_ENABLED` 和 `GITHUB_AGENT_ENABLED` 设为 `false`。代码或页面中保留 Agent 入口不代表生产服务已启用；Agent 也不是交易执行路径。
+生产 Compose 将 `AGENT_ENABLED` 设为 `false`，默认不调用外部问答模型。代码或页面中保留 Agent 入口不代表外部模型已启用；Agent 也不是交易执行路径。
 
 ## 只读数据访问
 

@@ -133,15 +133,12 @@ Python 内网成功结果直接返回 JSON，不套 Java `ApiResponse`；Java �
 
 ## 可选 Agent 接口
 
-当前代码保留以下路径；生产 Compose 关闭运营和 GitHub 开发 Agent，不能把接口存在描述为已启用：
+当前代码保留以下问答路径；生产 Compose 默认关闭 Agent 的外部模型调用，不能把接口存在描述为外部模型已启用：
 
 - `GET /api/agent/status`、`GET/POST /api/agent/sessions`。
 - `GET /api/agent/sessions/{sessionId}/history`、`POST /api/agent/chat`。
-- `GET /api/agent/development/status`。
-- `POST /api/agent/development/tasks`、`GET /api/agent/development/tasks/{taskId}`。
-- `POST /api/agent/development/tasks/{taskId}/cancel`、`GET /api/agent/development/tasks/recent`。
 
-问答不是交易委托接口，GitHub 开发功能也不写交易数据库。所有受保护写路径仍遵循 Session 与 CSRF 约束。
+问答不是交易委托接口；自动开发 Agent 和其接口已移除。所有受保护写路径仍遵循 Session 与 CSRF 约束。
 
 ## 契约维护和验证等级
 

@@ -41,7 +41,7 @@ Linux 使用 `.venv/bin/python` 和 `.venv/bin/stock`。依赖事实源为 `stoc
 - 显式设置 `STOCK_TRADING_HOME` 可选择运行根；默认 Windows 为源码根、Linux 为 `$HOME/stock-trading`。
 - 运行数据为 `data/`，SQLite 为 `data/state/trading.db`，日志为 `data/logs/stock-trading.log`。
 - 根 `*.env` 只放本机环境；账号、密码、Token、股东账号、Cookie 与签名不得写入文档、数据库、日志或版本库。
-- 本地研究与线上交易状态隔离，不上传本地 SQLite。
+- 本地与服务器的数据和状态支持双向同步；同步状态库前需确认命令范围与覆盖语义。
 
 服务器 Compose 在宿主运行根读取 `.env`。至少配置 `CONSOLE_PASSWORD_HASH` 与独立、至少 32 字符的 `STOCK_CORE_TOKEN`；镜像地址为 `STOCK_WEB_IMAGE`、`STOCK_SERVER_IMAGE`、`STOCK_CORE_IMAGE`。控制台凭据与券商凭据分开，禁止直接复制密码值到验收输出。
 

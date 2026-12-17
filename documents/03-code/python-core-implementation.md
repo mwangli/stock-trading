@@ -28,7 +28,7 @@ stock-core/src/stock_trading/
 ├── broker/       # 已验证券商协议、DTO、解析与客户端
 ├── trading/      # 确定性编排、报价执行、事实同步和结算复盘
 ├── state/        # SQLite Schema、事务、迁移、模型交付与数据同步
-├── runtime/      # 固定目录、任务、内网接口、桌面研究与模型包
+├── runtime/      # 固定目录、任务、内网接口与模型包
 ├── utils/        # 日志、通知和通用辅助
 ├── config.py     # 运行根、环境配置和固定参数
 └── commands.py   # stock 命令与参数入口
@@ -90,7 +90,7 @@ worker 以受限 Python 模块启动并持有执行锁，任务状态为 `PENDIN
 | `broker_order` / `broker_order_fee` | 券商订单、成交数量与费用 |
 | `realized_trade` | FIFO 已匹配数量对应的闭环收益 |
 | `model_evaluation` / `training_request` | 复盘状态与重训请求 |
-| `broker_permission` / `broker_stock_permission` | 已确认的券商权限事实 |
+| `broker_stock_permission` | 券商逐股权限探测事实 |
 | `account_snapshot` / `notify_msg` | 账户快照与通知记录 |
 
 收益只按已卖出且匹配的数量确认，未闭环持仓和入出金不进入策略盈利。当前券商费用缺失时仍有固定费用回退，净收益字段不等于完整真实税费已验证；研究比较则使用毛收益，不以固定费用后的净利润选模型。
