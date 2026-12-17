@@ -1,10 +1,11 @@
-# AI_GENERATE_START---
+# AI_GENERATE_START----
 
 from __future__ import annotations
 
 import hmac
 import json
 import os
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
@@ -51,7 +52,23 @@ class CoreHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(content)
         if os.getenv("STOCK_CORE_CONSOLE_LOG") == "1":
-            print(f"HTTP {self.command} {status}", flush=True)
+            path = self.path.partition("?")[0]
+            if path in {
+                "/health", "/internal/command/catalog", "/internal/command/submit",
+                "/internal/commandRun/list", "/internal/research/list",
+                "/internal/research/import", "/internal/modelPackage/upload",
+            }:
+                route = path
+            elif path.startswith("/internal/commandRun/byRequestId/"):
+                route = "/internal/commandRun/byRequestId/{requestId}"
+            elif path.startswith("/internal/commandRun/"):
+                route = "/internal/commandRun/{runId}/logs" if path.endswith("/logs") else "/internal/commandRun/{runId}"
+            elif path.startswith("/internal/research/"):
+                route = "/internal/research/{researchId}"
+            else:
+                route = "/<unmatched>"
+            elapsed_ms = (time.monotonic() - self.request_started) * 1000
+            print(f"HTTP {self.command} {route} status={status} duration_ms={elapsed_ms:.1f} client={self.client_address[0]}", flush=True)
 
     def do_GET(self) -> None:
         self._handle("GET")
@@ -60,6 +77,7 @@ class CoreHandler(BaseHTTPRequestHandler):
         self._handle("POST")
 
     def _handle(self, method: str) -> None:
+        self.request_started = time.monotonic()
         try:
             path = urlsplit(self.path)
             if method == "GET" and path.path == "/health":
@@ -178,4 +196,4 @@ def main() -> None:
 if __name__ == "__main__":
     main()
 
-# AI_GENERATE_END---
+# AI_GENERATE_END----
