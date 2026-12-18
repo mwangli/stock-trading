@@ -1,0 +1,3 @@
+/deploy.sh text eol=lf
+/stock-core/scheduler.sh text eol=lf
+/stock-core/install-scheduler.sh text eol=lf

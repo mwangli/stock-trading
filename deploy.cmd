@@ -8,9 +8,9 @@ if not defined BASH (
   pause
   exit /b 1
 )
-"%BASH%" "%~dp0deploy\deploy.sh"
+"%BASH%" "%~dp0deploy.sh"
 set "RESULT=%ERRORLEVEL%"
-if not "%RESULT%"=="0" echo Deployment failed with exit code %RESULT%.
-if "%RESULT%"=="0" echo Deployment completed.
+if not "%RESULT%"=="0" echo Image publication failed with exit code %RESULT%.
+if "%RESULT%"=="0" echo Images published. Server updates are handled by cron.
 pause
 exit /b %RESULT%

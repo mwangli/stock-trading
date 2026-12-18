@@ -11,7 +11,7 @@ source_paths:
   - master@stock-core/src/stock_trading/utils/logging_utils.py
   - master@stock-core/src/stock_trading/utils/notifications.py
   - master@stock-core/src/stock_trading/runtime/jobs.py
-  - master@deploy/scheduler.sh
+  - master@stock-core/scheduler.sh
   - master@stock-server/src/main/java/com/stock/console/operations/OperationsService.java
   - master@stock-web/src/desktop/pages/logs/index.tsx
 ---

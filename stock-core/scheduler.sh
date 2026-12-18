@@ -33,6 +33,9 @@ PROJECT_DIR=$project_dir
 LOG=$project_dir/data/logs/stock-trading.log
 SCHEDULER=$project_dir/config/scheduler.sh
 
+# Check the configured images every five minutes.
+*/5 * * * * flock -n "\$PROJECT_DIR/.image-update.lock" "\$SCHEDULER" update >> "\$LOG" 2>&1
+
 # Sell during 09:30-11:30 continuous trading, then buy during 14:00-15:00
 30 9 * * 1-5 "\$SCHEDULER" run "stock trade-sell"
 0 14 * * 1-5 "\$SCHEDULER" run "stock trade-buy"
@@ -85,10 +88,19 @@ run_scheduled() {
   done
 }
 
+update_images() {
+  cd "${PROJECT_DIR:?}"
+  for module in stock-core stock-server stock-web; do
+    docker compose --project-directory "$PROJECT_DIR" pull --quiet "$module"
+    docker compose --project-directory "$PROJECT_DIR" up -d --no-build --pull never --no-deps --wait --wait-timeout 240 "$module"
+  done
+}
+
 mode="${1:-}"
 shift || true
 case "$mode" in
   install) install_scheduler "$@" ;;
   run) run_scheduled "$@" ;;
-  *) echo "Usage: $0 install PROJECT_DIR RELEASE_DIR SYSTEM_PATH | run COMMAND..." >&2; exit 2 ;;
+  update) update_images ;;
+  *) echo "Usage: $0 install PROJECT_DIR RELEASE_DIR SYSTEM_PATH | run COMMAND... | update" >&2; exit 2 ;;
 esac
