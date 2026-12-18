@@ -20,7 +20,7 @@ source_paths:
 
 ## 线上三个容器
 
-本地从 `master` 提交快照构建 JAR、前端 dist 和 Python wheel，通过 SSH 上传制品，由服务器使用本地基础镜像构建应用镜像并通过 `docker-compose.yml` 部署三个服务；不依赖本机 Docker、服务器 Git 或应用镜像仓库。旧的“两容器 Web 旁挂宿主机独立 Python Wheel”不能继续作为默认安装架构。
+本地从 `master` 提交快照构建 JAR、前端 dist、Python wheel 和应用镜像，通过 SSH 上传完整镜像，由服务器加载镜像并通过 `docker-compose.yml` 部署三个服务；服务器不依赖 Git、Maven、Node 或应用镜像仓库。旧的“两容器 Web 旁挂宿主机独立 Python Wheel”不能继续作为默认安装架构。
 
 | 服务 | 容器内入口 | 数据与网络边界 |
 |---|---|---|

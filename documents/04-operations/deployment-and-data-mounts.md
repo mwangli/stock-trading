@@ -31,7 +31,7 @@ Compose 的 `console` 网络连接前后端，`core` 为内部网络连接 Java 
 
 ## SSH 制品部署
 
-`master` 是唯一发布来源。本地构建 JAR、dist 和 wheel，通过 SSH 上传，服务器使用本地基础镜像构建所选服务，不依赖本机 Docker、服务器 Git、Maven、Node 或应用镜像仓库。本地 Python 使用 Paramiko 读取本地 `.env` 中的服务器凭据，并校验已知主机密钥。
+`master` 是唯一发布来源。本地构建 JAR、dist、wheel 和完整应用镜像，通过 SSH 上传镜像文件，服务器加载镜像并切换所选服务，不依赖服务器 Git、Maven、Node 或应用镜像仓库。本地 Python 使用 Paramiko 读取本地 `.env` 中的服务器凭据，并校验已知主机密钥。
 
 发布前备份运行根 `.env` 和 Compose 到 `.deploy-previous/`，只重启选中服务；发布 Core 时更新宿主 Cron。发布不会暂停现有 Cron，可能中断正在执行的交易或任务。
 

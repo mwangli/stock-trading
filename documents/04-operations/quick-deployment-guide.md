@@ -47,11 +47,11 @@ Linux 使用 `.venv/bin/python` 和 `.venv/bin/stock`。依赖事实源为 `stoc
 
 ## 3. 标准服务器发布
 
-本机需要 Maven、JDK 17、Node 22.22.3、npm、Python、uv 和 Python 的 Paramiko，**不需要本机 Docker**。根 `.env` 配置 `SERVER_IP`、`SERVER_USER`、`SERVER_PASS`，SSH 主机密钥须事先核验并写入本机 `known_hosts`；密码不得进入命令行、版本库或日志。
+本机需要 Linux Docker 引擎、Maven、JDK 17、Node 22.22.3、npm、Python、uv 和 Python 的 Paramiko；Windows 可使用 WSL 默认发行版中的 Docker。根 `.env` 配置 `SERVER_IP`、`SERVER_USER`、`SERVER_PASS`，SSH 主机密钥须事先核验并写入本机 `known_hosts`；密码不得进入命令行、版本库或日志。
 
-服务器需要 Docker Compose、flock、crontab 和对应模块的本地基础镜像；不需要 Git、Maven、Node 或应用镜像仓库。Core 镜像安装锁定依赖和系统库时可能需要网络。Windows 可双击根目录的 `deploy.cmd` 部署全部模块；也可用 `bash deploy/deploy.sh stock-web` 指定单个模块。首次发布使用 `all`。脚本从 `master` 当前提交快照构建，未提交的改动不会进入制品，部署脚本自身须先提交。
+服务器需要 Docker Compose、flock 和 crontab；不需要 Git、Maven、Node 或应用镜像仓库。本地首次构建 Core 镜像或依赖变化时，安装锁定依赖和系统库可能需要网络。Windows 可双击根目录的 `deploy.cmd` 部署全部模块；也可用 `bash deploy/deploy.sh stock-web` 指定单个模块。首次发布使用 `all`。脚本从 `master` 当前提交快照构建，未提交的改动不会进入制品，部署脚本自身须先提交。
 
-本地生成 JAR、dist、wheel 后通过 SSH 上传；服务器构建并重启所选服务，发布 Core 时更新 Cron。切换前保留一份 `.env` 和 Compose 到 `.deploy-previous/`；失败时直接报错，需要时先人工恢复并检查，避免重试覆盖备份。发布不备份 SQLite，日常备份须另行安排。成功后只清理本流程产生且不再使用的旧镜像，保留切换前及容器使用中的镜像。
+本地生成 JAR、dist、wheel 和完整 Docker 镜像后通过 SSH 上传镜像文件；服务器加载镜像并重启所选服务，发布 Core 时更新 Cron。切换前保留一份 `.env` 和 Compose 到 `.deploy-previous/`；失败时直接报错，需要时先人工恢复并检查，避免重试覆盖备份。发布不备份 SQLite，日常备份须另行安排。成功后只清理本流程产生且不再使用的旧镜像，保留切换前及容器使用中的镜像。
 
 发布不会暂停既有 Cron，不应在交易窗口内未经评估重启 Core。
 
