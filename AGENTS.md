@@ -76,7 +76,7 @@ stock-trading4/
 - `master` 是统一主维护与发布来源分支；三模块独立构建，不因页面修改自动重启交易容器。
 - 本地负责研究、训练、回测和导出模型包；服务器只负责选定模型的增量数据、推理排名、交易、结算和重训请求，不开放远程训练和回测。
 - Web 写接口必须认证并校验 CSRF；Python 内网接口使用独立凭据，只由 Python 写 SQLite，Java 数据挂载只读。
-- 本地研究通过 Python CLI 进行；本地与服务器的数据和状态支持双向同步与共享，状态库同步按现有命令的范围和覆盖语义执行。
+- 本地研究通过 Python CLI 进行；本地与服务器是数据和状态隔离的独立环境，不提供双向同步，模型通过 ZIP 导出和导入交付。
 - 服务器、Web 页面地址和登录等环境信息优先从项目根目录本地 `*.env` 查找；未配置或无法访问时再询问用户。凭据不得写入版本库、日志或文档。
 - 新研究前先查询服务器 Web 的共享研究档案并核对适用合同；本地 `stock model-research --search` 只查本地状态，不能代替线上全量查询。研究完成后登记结论、证据等级和制品路径，未知信息标注未知，不记录凭据。
 - `STOCK_TRADING_HOME` 显式指定运行根目录；模型包在执行边界切换，线上已有行情、订单和持仓关联不得覆盖。
@@ -131,7 +131,7 @@ stock-trading4/
 ## 模型激活流程
 
 - 默认激活模型通过 `.env` 的 `STOCK_TRADING_ACTIVE_MODEL` 指定，兜底 `L1_daily_LightGBM`。
-- 本地/线上均可直接在命令中心执行 `model-activate`（参数 `model=<模型ID>`），校验制品后写入 SQLite `runtime_model`，立即生效，无需导出/导入模型包。
+- 本地/线上均可直接在命令中心执行 `model-activate`（参数 `model=<模型ID>`），激活各自环境中已有的模型；跨环境交付模型须通过 ZIP 导出和导入。
 - 本地制品路径：`data/models/trained/<模型ID>/`，必须包含 `model.pkl` + `metrics.json` + `test_predictions.parquet` 且通过 `validate_model_artifacts` 校验。
 - 模型信息页会从 `runtime_model` 关联识别 ACTIVE 状态并置顶，READY 状态模型可一键激活。
 - 只有当 `runtime_model` 表为空或 `release_root` 与 `data/` 一致时才走本地制品路径；模型包导入路径（`data/releases/<hash>/`）仍支持，两者互斥。

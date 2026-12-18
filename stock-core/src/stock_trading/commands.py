@@ -1,4 +1,4 @@
-# AI_GENERATE_START------------------------ --------------
+# AI_GENERATE_START------------------------- --------------
 
 from __future__ import annotations
 
@@ -12,7 +12,7 @@ from collections.abc import Callable
 from datetime import date, timedelta
 from pathlib import Path
 from time import perf_counter
-from typing import Literal, TypeVar
+from typing import TypeVar
 
 import typer
 
@@ -527,33 +527,6 @@ def clean_command(
     )
 
 
-def sync_command(
-    pull: bool = False,
-    push: bool = False,
-    force: bool = False,
-    scope: str | None = None,
-) -> None:
-    from stock_trading.state.data_sync import sync_data
-
-    if pull == push:
-        raise CliParameterError("必须且只能指定 --pull 或 --push")
-    if force and not push:
-        raise CliParameterError("--force 仅用于 --push")
-    result = _execute(
-        "system-push" if push else "system-pull",
-        {
-            "pull": pull,
-            "push": push,
-            "force": force,
-            "scope": scope,
-        },
-        lambda config: sync_data(config, pull=pull, push=push, force=force, scope=scope),
-        result_summary=_summarize_sync,
-    )
-    if result.get("status") == "PARTIAL":
-        raise SystemExit(1)
-
-
 def _business_date(value: str | None) -> date:
     return (
         _parse_date(value)
@@ -784,19 +757,6 @@ def _summarize_cleanup(result: dict[str, object]) -> str:
     )
 
 
-def _summarize_sync(result: dict[str, object]) -> str:
-    operations = list(result.get("operations", []))
-    direction_names = {"pull": "拉取", "push": "推送"}
-    scopes = "，".join(
-        f"{direction_names.get(str(item.get('direction')), item.get('direction'))}"
-        f" {item.get('scope')}={item.get('status', 'SUCCESS')}"
-        for item in operations
-        if isinstance(item, dict)
-    ) or "无"
-    status = "部分完成" if result.get("status") == "PARTIAL" else "完成"
-    return f"数据同步{status}：操作 {len(operations)} 项；{scopes}。"
-
-
 def _format_quality(value: object) -> str:
     if not isinstance(value, dict):
         return "无质量数据"
@@ -827,9 +787,6 @@ def _format_bytes(value: object) -> str:
     return "-"
 
 
-SyncScope = Literal[
-    "deployment", "market", "research", "prepared", "model", "backtest", "state"
-]
 HELP_CONTEXT = {"help_option_names": ["-h", "--help"]}
 
 
@@ -1143,29 +1100,6 @@ def broker_orders(
     order_command(date_value)
 
 
-@app.command("system-pull")
-def system_pull(
-    scope: SyncScope | None = typer.Option(
-        None, "--scope", help="只同步一个范围，省略时沿用默认范围。"
-    ),
-) -> None:
-    """从服务器拉取运行数据。"""
-    sync_command(pull=True, scope=scope)
-
-
-@app.command("system-push")
-def system_push(
-    scope: SyncScope | None = typer.Option(
-        None, "--scope", help="只同步一个范围，省略时沿用默认范围。"
-    ),
-    force: bool = typer.Option(
-        False, "--force", help="同时覆盖服务器 state。"
-    ),
-) -> None:
-    """向服务器推送运行数据。"""
-    sync_command(push=True, force=force, scope=scope)
-
-
 @app.command("system-clean")
 def system_clean(
     reference_date: str | None = typer.Option(
@@ -1190,4 +1124,4 @@ def main() -> None:
         raise SystemExit(1) from None
 
 
-# AI_GENERATE_END------------------------ --------------
+# AI_GENERATE_END------------------------- --------------

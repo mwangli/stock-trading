@@ -108,7 +108,7 @@ Java 由当前会话补充 `source=WEB` 和 `requestedBy`，再以独立 Bearer 
 
 上传后返回 `packageId/modelId/modelArtifactHash`，仅表示包已被验证并存储，**没有激活模型**。随后提交 `model-import`，参数为该 `packageId`，由 Python 校验源码、依赖、文件哈希及模型合同并切换激活记录。成功结果带 `requiresFreshRanking=true`，必须再生成当前模型排名。
 
-包不上传本地 SQLite、券商凭据或任意文件；已存在线上行情不被覆盖。512 MiB 限制同时覆盖接收与解压后大小，不能只检查浏览器文件体积。
+包不包含行情、Qlib 准备数据、本地 SQLite、券商凭据或任意文件；服务器自行维护行情及推理数据。512 MiB 限制同时覆盖接收与解压后大小，不能只检查浏览器文件体积。
 
 ## Python 内网接口
 

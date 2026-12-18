@@ -67,7 +67,7 @@ Linux 的 Python 和命令路径对应 `.venv/bin/python`、`.venv/bin/stock`。
 | 排名与评价 | `stock model-rank`、`stock model-evaluate` |
 | 交易与事实 | `stock trade-buy`、`stock trade-sell`、`stock broker-sync` |
 | 权限探测 | `stock broker-check`，涉及真实券商委托探测，不作为页面或部署验收步骤 |
-| 运维 | `stock system-clean`、`stock system-pull`、`stock system-push` |
+| 运维 | `stock system-clean` |
 | 结构化受限运行时 | `stock-core-task`、`stock-core-serve`；可用动作以 `runtime/catalog.py` 为准 |
 
 桌面“新建完整研究”的结构化参数不是 `stock model-research` 的 CLI 参数，后者通过 `--config`、`--list`、`--show`、`--compare` 等管理研究记录。不要将两种接口混写。服务器 `STOCK_CORE_MODE=server` 下的 `stock` 负责提交固定目录任务，提交成功不等于任务执行成功。

@@ -71,9 +71,9 @@ BaoStock → raw Parquet → derived 数据 → Qlib / 特征与标签
 | `data/state/trading.db` | 模型、任务、排名、订单、成交匹配和评估等业务状态 |
 | `data/logs/` | 业务日志与任务脱敏日志 |
 
-模型包激活后，模型及准备数据目录可指向 `data/releases/<packageId>/`，不应继续假定所有线上模型都在 `data/models/trained/`。
+模型包激活后，模型目录可指向 `data/releases/<packageId>/`；推理准备数据由运行环境自行维护在 `data/models/prepared/`。
 
-根目录 `*.env` 按文件名排序加载，后读同名值覆盖先读值。账号、密码、Token、签名等不得写入文档、日志、SQLite 或仓库；本地与服务器可通过同步命令双向同步数据和状态，状态库覆盖按命令的显式范围执行。
+根目录 `*.env` 按文件名排序加载，后读同名值覆盖先读值。账号、密码、Token、签名等不得写入文档、日志、SQLite 或仓库；本地和服务器数据与状态相互隔离，模型通过 ZIP 交付。
 
 ## 观察与验证边界
 

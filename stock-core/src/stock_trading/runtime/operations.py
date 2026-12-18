@@ -1,4 +1,4 @@
-# AI_GENERATE_START-----
+# AI_GENERATE_START------
 
 from __future__ import annotations
 
@@ -39,7 +39,7 @@ def execute(config: AppConfig, action: str, parameters: dict[str, Any]) -> dict[
             from stock_trading.market.domain import latest_completed_trade_date, shanghai_now
             context = create_research_model(config, selected).date_range()
             if context is None:
-                raise ValueError("缺少线上推理上下文，请先导入模型包或显式准备日期范围")
+                raise ValueError("缺少服务器推理数据，请先采集行情并显式指定日期范围准备数据")
             start, end = context[0], latest_completed_trade_date(shanghai_now())
         else:
             start, end = default_training_range(config)
@@ -195,4 +195,4 @@ def _activate_local_model(config: AppConfig, model_id: str) -> dict[str, Any]:
         "releaseRoot": runtime_root,
     }
 
-# AI_GENERATE_END-----
+# AI_GENERATE_END------

@@ -1,4 +1,4 @@
-# AI_GENERATE_START--
+# AI_GENERATE_START---
 
 from __future__ import annotations
 
@@ -48,11 +48,10 @@ def inspect_package(path: Path) -> dict[str, Any]:
         if len(manifests) != 1 or archive.getinfo(manifests[0]).file_size > 2 * 1024 * 1024:
             raise ValueError("模型包必须包含唯一交付清单")
         manifest = json.loads(archive.read(manifests[0]))
-        if not isinstance(manifest, dict) or manifest.get("version") != "model-deployment-v1":
+        if not isinstance(manifest, dict) or manifest.get("version") != "model-deployment-v2":
             raise ValueError("不支持的模型包格式")
         spec = resolve_model_spec(manifest.get("modelId", ""))
         model_prefix = f"models/trained/{spec.model_id}/"
-        prepared_prefix = f"models/prepared/{spec.dataset_id}/"
         if manifests[0] != model_prefix + "deployment_manifest.json":
             raise ValueError("模型包目录与模型配置不一致")
         hashes = manifest.get("files")
@@ -67,9 +66,6 @@ def inspect_package(path: Path) -> dict[str, Any]:
             relative = _safe_name(name)
             allowed = (name.startswith(model_prefix) and relative.name in model_files
                        and len(relative.parts) == 4)
-            allowed = allowed or (name.startswith(prepared_prefix) and
-                                  (name.endswith((".bin", ".txt")) or relative.name == ".contract-version"))
-            allowed = allowed or (name.startswith(("market/raw/", "market/derived/")) and name.endswith(".parquet"))
             if not allowed or not isinstance(expected, str) or not re.fullmatch(r"[0-9a-f]{64}", expected):
                 raise ValueError("交付清单包含非模型数据或无效哈希")
             with archive.open(name) as source:
@@ -193,12 +189,6 @@ def import_package(config: AppConfig, package_id: str) -> dict[str, Any]:
     with model_path.open("rb") as stream:
         if _digest(stream) != manifest["modelArtifactHash"]:
             raise ValueError("模型版本内容已变化")
-    # 线上已有行情保持权威，交付上下文只补齐缺失文件.
-    for path in (release / "market").rglob("*.parquet"):
-        target = config.market_dir / path.relative_to(release / "market")
-        if not target.exists():
-            target.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(path, target)
     state = StateStore(config.state_db_path)
     imported = state.import_model_artifacts(model_dir)
     jobs = JobStore(home)
@@ -212,4 +202,4 @@ def import_package(config: AppConfig, package_id: str) -> dict[str, Any]:
             "modelArtifactHash": manifest["modelArtifactHash"], "packageId": package_id,
             "completedTrainingRequests": completed, "requiresFreshRanking": True}
 
-# AI_GENERATE_END--
+# AI_GENERATE_END---

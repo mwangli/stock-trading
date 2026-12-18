@@ -1,4 +1,4 @@
-# AI_GENERATE_START------7----------- ---------------------------------------------------------
+# AI_GENERATE_START------8----------- ---------------------------------------------------------
 
 from __future__ import annotations
 
@@ -164,7 +164,6 @@ class AppConfig:
                         elif release_root.is_relative_to(releases_root):
                             # 模型包导入路径：使用 releases 下的子目录
                             model_dir = release_root / "models/trained"
-                            prepared_dir = release_root / "models/prepared"
                         else:
                             raise ValueError("激活模型目录必须位于运行数据根目录或 releases 内")
         baostock_proxy = _optional_env("BAOSTOCK_PROXY")
@@ -353,4 +352,4 @@ def _env_float(name: str, default: float) -> float:
         return float(value)
     except ValueError:
         raise ValueError(f"环境变量 {name} 必须是数字") from None
-# AI_GENERATE_END------7----------- ---------------------------------------------------------
+# AI_GENERATE_END------8----------- ---------------------------------------------------------
