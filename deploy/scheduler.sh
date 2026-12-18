@@ -8,8 +8,7 @@ install_scheduler() {
   local config_dir="$project_dir/config"
   local cron_file="$config_dir/stock-trading.cron"
   local scheduler="$config_dir/scheduler.sh"
-  local cron_template="$release_dir/config/stock-trading.cron"
-  local scheduler_source="$release_dir/script/scheduler.sh"
+  local scheduler_source="$release_dir/scheduler.sh"
   local tmp_dir desired_cron current_cron next_cron installed_cron
 
   mkdir -p "$config_dir"
@@ -24,10 +23,31 @@ install_scheduler() {
   next_cron="$tmp_dir/next.cron"
   installed_cron="$tmp_dir/installed.cron"
 
-  sed \
-    -e "s|__PROJECT_DIR__|$project_dir|g" \
-    -e "s|__SYSTEM_PATH__|$system_path|g" \
-    "$cron_template" > "$desired_cron"
+  cat > "$desired_cron" <<EOF
+# STOCK_TRADING_CRON_BEGIN
+PATH=$system_path
+CRON_TZ=Asia/Shanghai
+MAILTO=""
+
+PROJECT_DIR=$project_dir
+LOG=$project_dir/data/logs/stock-trading.log
+SCHEDULER=$project_dir/config/scheduler.sh
+
+# Sell during 09:30-11:30 continuous trading, then buy during 14:00-15:00
+30 9 * * 1-5 "\$SCHEDULER" run "stock trade-sell"
+0 14 * * 1-5 "\$SCHEDULER" run "stock trade-buy"
+
+# After-close data readiness checks precede next-trading-day ranking.
+# If a provider is late, report failure; never reuse a stale execution-date signal.
+10 16 * * 1-5 "\$SCHEDULER" run "python -m stock_trading.runtime.client after-close"
+
+# Historical orders and model review
+20 20 * * 1-5 "\$SCHEDULER" run "python -m stock_trading.runtime.client order-review"
+
+# Weekly cleanup; the application log rotates daily by date on its own.
+0 3 * * 0 "\$SCHEDULER" run "stock system-clean"
+# STOCK_TRADING_CRON_END
+EOF
 
   crontab -l > "$current_cron" 2>/dev/null || true
   extract_managed_cron "$current_cron" > "$installed_cron"

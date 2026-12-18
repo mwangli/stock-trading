@@ -8,7 +8,7 @@ status: SOURCE_VERIFIED
 last_verified: 2026-12-12
 slug: /business/t1-trading-loop/
 source_paths:
-  - master@.github/config/stock-trading.cron
+  - master@deploy/scheduler.sh
   - master@stock-core/src/stock_trading/runtime/catalog.py
   - master@stock-core/src/stock_trading/runtime/operations.py
   - master@stock-core/src/stock_trading/trading/orchestrator.py
@@ -103,6 +103,6 @@ D 收盘数据与排名
 
 ## 源码与验证状态
 
-调度时刻见 `.github/config/stock-trading.cron`；固定任务目录和编排见 `runtime/catalog.py`、`runtime/operations.py`；目标选择、来源批次退出和实时下单分别见 `trading/orchestrator.py`、`trading/execution.py`；同步结算见 `trading/post_trade.py`。
+调度时刻见 `deploy/scheduler.sh`；固定任务目录和编排见 `runtime/catalog.py`、`runtime/operations.py`；目标选择、来源批次退出和实时下单分别见 `trading/orchestrator.py`、`trading/execution.py`；同步结算见 `trading/post_trade.py`。
 
 本页于 2026-12-12 完成源码核对，没有调用券商、权限探测、买卖或撤单。本次文档发布不能作为真实交易闭环已通过的证据。

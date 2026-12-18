@@ -12,8 +12,8 @@ source_paths:
   - master@stock-core/uv.lock
   - master@stock-core/src/stock_trading/config.py
   - master@stock-core/src/stock_trading/runtime/catalog.py
-  - master@.github/script/deploy.sh
-  - master@.github/script/install-release.sh
+  - master@deploy/deploy.sh
+  - master@deploy/install-release.sh
   - master@docker-compose.yml
 ---
 
@@ -47,17 +47,21 @@ Linux 使用 `.venv/bin/python` 和 `.venv/bin/stock`。依赖事实源为 `stoc
 
 ## 3. 标准服务器发布
 
-发布前将选定提交推送到 `master`，并配置本机 SSH 主机身份验证，以及服务器访问同一 Git 仓库的凭据。默认使用本地 `origin` 地址；服务器需要使用其他读取地址时，可在运行前设置 `STOCK_DEPLOY_REPOSITORY`，该地址必须指向同一仓库。服务器须具备 Git、Docker Compose、Buildx、Python 3、flock 和 crontab，且需要可访问构建依赖及基础镜像。
+发布前在本机配置 SSH 主机身份验证，并准备构建所选模块的 Maven、JDK 17、Node 22.22.3、npm、Python 3.12.0 和 uv；本机不需要 Docker。服务器需要 Docker Compose、flock 和 crontab，不需要 Git、Maven 或 Node，也不依赖应用镜像仓库。Core 镜像安装 Python 锁定依赖及系统库时可能需要网络。
 
-从本地 Git Bash 在仓库中执行：
+服务器预先准备的基础镜像：Core 使用 `python:3.12.0-slim`，Server 使用 `eclipse-temurin:17-jre-jammy`，Web 使用 `nginx:1.27-alpine`。本机需预留构建制品空间，服务器需预留新旧镜像共存空间。
+
+Windows 可双击项目根目录的 `deploy.cmd`，默认读取根 `.env` 中的 `SERVER_IP` 和 `SERVER_USER` 并部署全部模块；需要安装 Git for Windows，配置 SSH 密钥或在提示时输入 SSH 密码，脚本不会使用 `SERVER_PASS` 自动登录。双击会启动真实服务器发布，请避开交易和关键任务窗口。
+
+也可从本地 Git Bash 执行：
 
 ```bash
-bash .github/script/deploy.sh <SSH主机> all
+bash deploy/deploy.sh <SSH主机> all
 ```
 
 首次发布使用 `all`；后续可以将 `all` 改为 `stock-web`、`stock-server` 或 `stock-core`。SSH 主机可使用已配置的别名，主机指纹必须事先核验并写入 known_hosts。
 
-脚本在 `$HOME/stock-trading/source` 更新 `master`，校验其与本地提交一致，使用 Docker 传统构建器和本地基础镜像构建并等待所选服务健康。传统构建器已被 Docker 标记为弃用；基础镜像必须预先安装，构建依赖仍可能需要网络。部署前备份运行环境、Compose、Cron 和默认路径的 SQLite；失败时尝试恢复原配置和容器，不自动恢复数据库。成功后仅清理本项目未使用的旧镜像，保留上一版本；共享构建缓存不执行全局清理，历史备份不会自动删除。
+脚本从本地 `master` 当前提交快照构建并上传所选制品，工作区未提交改动不会进入制品，部署脚本自身必须与提交一致。服务器使用本地基础镜像构建应用镜像，并等待所选服务健康。切换前保留一份运行环境和 Compose 配置到 `.deploy-previous/`；失败时直接报错，需要时先人工恢复并检查容器，再重试以免覆盖失败前的备份。SQLite 日常备份须另行安排。成功后仅清理该流程产生的服务器本地旧镜像，保留上一版本和容器使用中的镜像；不清理共享构建缓存或历史备份。
 
 文档页加载变更发布 Web，后端索引变更发布 Server，无需为了页面更新重启 Core。发布不会暂停现有 Cron，不应在交易窗口内未经评估重启交易容器。
 
@@ -77,7 +81,7 @@ bash .github/script/deploy.sh <SSH主机> all
 | 工作日 20:20 | `stock order-review` | 同步券商事实、结算并复盘 |
 | 周日 03:00 | `stock system-clean` | 过期数据清理 |
 
-模板是 `.github/config/stock-trading.cron`，通过 `scheduler.sh` 调用 Python 容器。服务器 CLI 负责提交固定目录任务；还须查看最终任务状态。节假日和业务日期由核心处理，不由 Cron 是否被触发来证明成交。
+Cron 配置位于 `deploy/scheduler.sh`，安装后的调度脚本调用 Python 容器。服务器 CLI 负责提交固定目录任务；还须查看最终任务状态。节假日和业务日期由核心处理，不由 Cron 是否被触发来证明成交。
 
 以上是当前 L1/L2 默认时序。L3 研究具有不同卖出窗口，不应仅更换激活模型就宣称现有默认 Cron 已完整匹配它。
 

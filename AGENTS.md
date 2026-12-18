@@ -122,10 +122,10 @@ stock-trading4/
 
 ## SSH 部署
 
-- 发布前须获得当前请求的明确授权；将 `master` 提交推送后，通过 `.github/script/deploy.sh` 连接服务器，校验主机身份并拉取同一提交。
-- 服务器源码位于 `$HOME/stock-trading/source`，运行根仍为 `$HOME/stock-trading`；使用服务器本地基础镜像和 Docker 传统构建器构建，不使用 GitHub Actions 或阿里云镜像仓库。
+- 发布前须获得当前请求的明确授权；通过 `deploy/deploy.sh` 从本地 `master` 提交快照构建 JAR、前端 dist 和 Python wheel，经 SSH 上传后由服务器构建所选镜像并切换服务，不依赖本机 Docker、服务器 Git、Maven、Node 或镜像仓库。
+- 本地需要相应的 Maven、JDK 17、Node 22.22.3 和 uv；服务器运行根为 `$HOME/stock-trading`，需要 Docker、Compose、Cron 和对应模块的本地基础镜像。Core 镜像安装锁定的 Python 依赖和系统库时可能需要网络。
 - 首次发布使用 `all`，后续可选择单个模块；发布 Core 时更新 Cron，页面修改不要求重启交易容器。
-- 每次切换前备份 `.env`、Compose、Cron 和默认路径的 SQLite；失败时尝试恢复配置和容器，不自动覆盖在线数据库。备份保留在 `releases/<发布标识>/previous/`，历史备份不自动删除。
+- 切换前保留一份 `.env` 和 Compose 配置到 `.deploy-previous/`；失败时直接报错，需要时人工恢复。SQLite 日常备份须单独安排，发布不复制或覆盖在线数据库；既有历史备份不自动删除。
 - 发布成功后仅清理本项目未使用的旧版本镜像，保留切换前镜像；不主动清理共享构建缓存，不使用全局 Docker 清理。
 - 部署后核对容器镜像、创建时间与健康状态；部署不会暂停既有 Cron。容器从服务器根 `.env` 读取运行参数，凭据不进入源码或镜像。
 
