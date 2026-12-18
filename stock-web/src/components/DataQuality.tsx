@@ -38,6 +38,18 @@ const coverageStatus = (data: DataQualityData | null) => {
   return missing === 0 ? 'complete' : 'needsVerification';
 };
 
+let pendingRequest: Promise<DataQualityData | null> | null = null;
+
+const loadDataQuality = () => {
+  if (!pendingRequest) {
+    pendingRequest = (async () => {
+      const response = await request.get('/market/data-quality') as ApiResponse<DataQualityData | null>;
+      return readApiData(response, 'Data quality request failed');
+    })().finally(() => { pendingRequest = null; });
+  }
+  return pendingRequest;
+};
+
 const DataQuality = () => {
   const { t } = useTranslation();
   const [data, setData] = useState<DataQualityData | null>(null);
@@ -47,8 +59,7 @@ const DataQuality = () => {
     let active = true;
     const load = async () => {
       try {
-        const response = await request.get('/market/data-quality') as ApiResponse<DataQualityData | null>;
-        const result = readApiData(response, 'Data quality request failed');
+        const result = await loadDataQuality();
         if (active) {
           setData(result);
           setState('ready');
