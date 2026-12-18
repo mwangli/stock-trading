@@ -1,4 +1,4 @@
-# AI_GENERATE_START---
+# AI_GENERATE_START-----
 
 from __future__ import annotations
 
@@ -19,8 +19,12 @@ _COMMON = [
     {"action": "data-collect", "label": "增量采集", "parameters": [_DATE, _LEVEL]},
     {"action": "data-generate", "label": "更新派生数据", "parameters": [_DATE, _LEVEL]},
     {"action": "model-prepare", "label": "准备模型数据", "parameters": [_DATE, _MODEL, _FORCE]},
-    {"action": "model-rank", "label": "生成完整排名", "parameters": [_DATE, _MODEL]},
-    {"action": "model-activate", "label": "激活本地模型", "parameters": [_MODEL]},
+    {"action": "model-rank", "label": "生成完整排名", "parameters": [_DATE, _MODEL, _parameter("modelVersionId", "模型版本 ID", "integer")]},
+    {"action": "model-verify-rank", "label": "验证模型排名（不交易）", "parameters": [
+        _parameter("date", "验证日期", required=True), _parameter("model", "模型 ID", required=True),
+        _parameter("modelVersionId", "模型版本 ID", "integer", required=True),
+    ]},
+    {"action": "model-activate", "label": "激活本地模型", "parameters": [_MODEL, _parameter("modelVersionId", "模型版本 ID", "integer")]},
 ]
 _SERVER = [
     {"action": "trade-buy", "label": "执行当天买入", "parameters": []},
@@ -31,7 +35,7 @@ _SERVER = [
     {"action": "after-close", "label": "收盘数据与排名", "parameters": []},
     {"action": "order-review", "label": "同步并复盘", "parameters": []},
     {"action": "system-clean", "label": "清理过期数据", "parameters": []},
-    {"action": "model-import", "label": "导入并切换模型包", "parameters": [
+    {"action": "model-import", "label": "导入模型包（不激活）", "parameters": [
         _parameter("packageId", "已上传模型包 ID", required=True),
     ]},
 ]
@@ -42,7 +46,7 @@ _LOCAL = [
     ]},
     {"action": "model-stability", "label": "滚动稳定性研究", "parameters": [_MODEL, _FORCE]},
     {"action": "model-research-list", "label": "查询研究记录", "parameters": []},
-    {"action": "model-export", "label": "导出选定模型交付包", "parameters": [_MODEL]},
+    {"action": "model-export", "label": "导出选定模型交付包", "parameters": [_MODEL, _parameter("modelVersionId", "模型版本 ID", "integer")]},
     {"action": "model-research", "label": "新建完整研究", "parameters": [
         _parameter("name", "实验名称", required=True),
         _parameter("model", "模型 ID", required=True),
@@ -99,7 +103,7 @@ def validate(action: str, parameters: Any, environment: str) -> dict[str, Any]:
             if len(parts) != 2 or date.fromisoformat(parts[0]) >= date.fromisoformat(parts[1]):
                 raise ValueError("研究必须指定开始:结束日期，结束日期须晚于开始日期")
         if name == "date":
-            if action in {"model-rank", "model-evaluate"}:
+            if action in {"model-rank", "model-verify-rank", "model-evaluate"}:
                 date.fromisoformat(value)
             elif environment == "server":
                 parts = value.split(":")
@@ -112,4 +116,4 @@ def validate(action: str, parameters: Any, environment: str) -> dict[str, Any]:
         result[name] = value
     return result
 
-# AI_GENERATE_END---
+# AI_GENERATE_END-----

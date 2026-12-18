@@ -32,6 +32,11 @@ public class CommandController {
         this.core = core;
     }
 
+    @GetMapping("/models/artifact-status")
+    public ResponseEntity<ApiResponse<JsonNode>> modelArtifactStatus() {
+        return core.modelArtifactStatus();
+    }
+
     @GetMapping("/command/catalog")
     public ResponseEntity<ApiResponse<JsonNode>> catalog() {
         return core.catalog();

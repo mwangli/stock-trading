@@ -1,4 +1,4 @@
-# AI_GENERATE_START -------------
+# AI_GENERATE_START- -------------
 
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Iterator
 
 
-SCHEMA_VERSION = 15
+SCHEMA_VERSION = 16
 _MODEL_ID_MIGRATION = """
 ALTER TABLE model_version ADD COLUMN model_id TEXT NOT NULL DEFAULT 'legacy';
 ALTER TABLE model_evaluation ADD COLUMN model_id TEXT NOT NULL DEFAULT 'legacy';
@@ -170,6 +170,43 @@ SCHEMA_MIGRATIONS = {
     for version, migration in SCHEMA_MIGRATIONS.items()
 }
 SCHEMA_MIGRATIONS[14] = "DROP TABLE IF EXISTS broker_permission;"
+SCHEMA_MIGRATIONS[15] = ""
+
+_STOCK_INFO_SCHEMA = """
+CREATE TABLE IF NOT EXISTS stock_info (
+    code TEXT PRIMARY KEY,
+    as_of_date TEXT,
+    listed_date TEXT,
+    name TEXT,
+    market TEXT,
+    market_category TEXT,
+    update_time TEXT,
+    price REAL,
+    change_amount REAL,
+    change_percent REAL,
+    volume REAL,
+    amount REAL,
+    turnover_rate REAL,
+    volume_ratio REAL,
+    circulating_market_value REAL,
+    stable_rank INTEGER,
+    model_rank INTEGER,
+    score REAL,
+    permission_status TEXT NOT NULL DEFAULT 'UNKNOWN',
+    permission_scope TEXT NOT NULL,
+    permission_observed_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_stock_info_price ON stock_info(price);
+CREATE INDEX IF NOT EXISTS idx_stock_info_permission ON stock_info(permission_status, permission_scope);
+CREATE TABLE IF NOT EXISTS stock_info_meta (
+    singleton INTEGER PRIMARY KEY CHECK(singleton = 1),
+    as_of_date TEXT,
+    model_id TEXT,
+    ranking_date TEXT,
+    execution_date TEXT,
+    updated_at TEXT NOT NULL
+);
+"""
 
 SCHEMA = """
 -- 任务运行记录：保存可恢复、可幂等任务的执行状态。
@@ -422,7 +459,7 @@ CREATE INDEX IF NOT EXISTS idx_notify_msg_category
 ON notify_msg(category, id DESC);
 CREATE INDEX IF NOT EXISTS idx_notify_msg_expires
 ON notify_msg(expires_at);
-""" + _MODEL_RESEARCH_SCHEMA
+""" + _MODEL_RESEARCH_SCHEMA + _STOCK_INFO_SCHEMA
 
 
 class SQLiteStateDatabase:
@@ -501,4 +538,4 @@ class SQLiteStateDatabase:
         finally:
             connection.close()
 
-# AI_GENERATE_END -------------
+# AI_GENERATE_END- -------------

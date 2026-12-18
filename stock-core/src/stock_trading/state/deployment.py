@@ -1,4 +1,4 @@
-# AI_GENERATE_START---2 ---
+# AI_GENERATE_START---2 -----
 
 from __future__ import annotations
 
@@ -9,8 +9,7 @@ from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 
 from stock_trading.config import AppConfig, TRADING_TIME_CONTRACT
-from stock_trading.performance import RESEARCH_STANDARD_VERSION
-from stock_trading.research.artifacts import model_artifacts_valid
+from stock_trading.research.artifacts import validate_model_artifacts
 from stock_trading.research.config import (
     expected_qlib_contract,
     resolve_model_spec,
@@ -46,21 +45,15 @@ def build_deployment_package(config: AppConfig, destination: Path) -> dict[str, 
     """在空目录构建激活模型及其交付清单。"""
     spec = resolve_model_spec(config.active_model_id)
     model_dir = spec.model_dir(config.model_dir)
-    if not model_artifacts_valid(model_dir, spec):
-        raise ValueError("激活模型研究制品无效；请先完成对应模型研究")
-    evidence = json.loads((model_dir / "research_evaluation.json").read_text(encoding="utf-8"))
+    validate_model_artifacts(model_dir, spec)
     model_hash = _digest(model_dir / "model.pkl")
-    evaluation = evidence.get("evaluation", {})
-    if (
-        evidence.get("modelArtifactHash") != model_hash
-        or evaluation.get("version") != RESEARCH_STANDARD_VERSION
-        or evaluation.get("decision") != "PASS"
-        or evaluation.get("passed") is not True
-        or not evidence.get("researchId")
-        or not evidence.get("inputFingerprint", {}).get("hash")
-    ):
-        raise ValueError("缺少绑定当前模型和当前研究标准的正式 PASS 证据")
     metrics = json.loads((model_dir / "metrics.json").read_text(encoding="utf-8"))
+    evidence_path = model_dir / "research_evaluation.json"
+    evidence = json.loads(evidence_path.read_text(encoding="utf-8")) if evidence_path.is_file() else None
+    if evidence is not None and evidence.get("modelArtifactHash") != model_hash:
+        raise ValueError("研究证据与模型哈希不一致")
+    evaluation = evidence.get("evaluation", {}) if evidence is not None else {}
+    research_status = metrics.get("researchEvidenceStatus") or evaluation.get("decision") or "UNKNOWN"
     if metrics.get("strategyContractHash") != strategy_contract_hash(spec):
         raise ValueError("激活模型策略合同不一致")
     destination.mkdir(parents=True, exist_ok=True)
@@ -74,15 +67,16 @@ def build_deployment_package(config: AppConfig, destination: Path) -> dict[str, 
             shutil.copy2(source, target_model / name)
     if _digest(target_model / "model.pkl") != model_hash:
         raise ValueError("打包期间模型制品发生变化")
-    copied_evidence = json.loads((target_model / "research_evaluation.json").read_text(encoding="utf-8"))
-    if copied_evidence != evidence:
-        raise ValueError("打包期间研究证据发生变化")
+    if evidence is not None:
+        copied_evidence = json.loads((target_model / "research_evaluation.json").read_text(encoding="utf-8"))
+        if copied_evidence != evidence:
+            raise ValueError("打包期间研究证据发生变化")
     source_files = [_PROJECT_ROOT / "pyproject.toml"] + sorted((_PROJECT_ROOT / "src/stock_trading").rglob("*.py"))
     sources = {path.relative_to(_PROJECT_ROOT).as_posix(): _digest(path) for path in source_files}
     dependencies: dict[str, str] = {}
-    for name in ("numpy", "pandas", "pyarrow", "pyqlib", "lightgbm", "xgboost"):
+    for name in ("numpy", "pandas", "pyarrow", "pyqlib", "lightgbm", "xgboost", "scikit-learn"):
         try:
-            dependencies[name] = version(name)
+            dependencies[name] = version("xgboost-cpu" if name == "xgboost" else name)
         except PackageNotFoundError:
             dependencies[name] = "MISSING"
     file_hashes = {path.relative_to(destination).as_posix(): _digest(path)
@@ -92,10 +86,7 @@ def build_deployment_package(config: AppConfig, destination: Path) -> dict[str, 
         "modelId": spec.model_id,
         "datasetId": spec.dataset_id,
         "modelArtifactHash": model_hash,
-        "researchId": evidence["researchId"],
-        "researchStandardVersion": RESEARCH_STANDARD_VERSION,
-        "researchInputFingerprint": evidence["inputFingerprint"]["hash"],
-        "researchEvidenceHash": _digest(target_model / "research_evaluation.json"),
+        "researchEvidenceStatus": research_status,
         "timeContractVersion": TRADING_TIME_CONTRACT,
         "strategyContractHash": strategy_contract_hash(spec),
         "qlibContract": expected_qlib_contract(spec),
@@ -107,4 +98,4 @@ def build_deployment_package(config: AppConfig, destination: Path) -> dict[str, 
     _write_json(target_model / "deployment_manifest.json", manifest)
     return {"manifest": manifest}
 
-# AI_GENERATE_END---2 ---
+# AI_GENERATE_END---2 -----

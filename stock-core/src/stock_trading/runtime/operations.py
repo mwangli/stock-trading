@@ -1,10 +1,11 @@
-# AI_GENERATE_START------
+# AI_GENERATE_START---------
 
 from __future__ import annotations
 
 from datetime import date
 import logging
 import os
+from pathlib import Path
 from typing import Any
 
 from stock_trading.config import AppConfig
@@ -45,8 +46,17 @@ def execute(config: AppConfig, action: str, parameters: dict[str, Any]) -> dict[
             start, end = default_training_range(config)
         specs = (selected,) if parameters.get("model") or os.getenv("STOCK_CORE_MODE") == "server" else dataset_specs()
         return {"items": [prepare_workflow(config, spec, start, end, force=force) for spec in specs]}
+    if action == "model-verify-rank":
+        from dataclasses import replace
+        from stock_trading.research.workflows import verify_rank_workflow
+        model_dir, _ = _selected_model_directory(config, selected.model_id, parameters["modelVersionId"])
+        return verify_rank_workflow(replace(config, model_dir=model_dir.parent), selected, date.fromisoformat(value))
     if action == "model-rank":
+        from dataclasses import replace
         from stock_trading.research.workflows import rank_workflow
+        if parameters.get("model") or parameters.get("modelVersionId") is not None:
+            model_dir, _ = _selected_model_directory(config, selected.model_id, parameters.get("modelVersionId"))
+            config = replace(config, model_dir=model_dir.parent)
         return rank_workflow(config, selected, date.fromisoformat(value) if value else None)
     if action == "model-research":
         from stock_trading.market.workflows import collect_workflow, derive_workflow
@@ -132,7 +142,7 @@ def execute(config: AppConfig, action: str, parameters: dict[str, Any]) -> dict[
                 return {"status": "PARTIAL", "steps": results}
             results[f"generate{level}"] = execute(config, "data-generate", {"level": level})
         results["prepare"] = execute(config, "model-prepare", {"model": selected.model_id})
-        results["rank"] = execute(config, "model-rank", {"model": selected.model_id})
+        results["rank"] = execute(config, "model-rank", {})
         return {"steps": results}
     if action == "order-review":
         synced = execute(config, "broker-sync", {})
@@ -142,27 +152,97 @@ def execute(config: AppConfig, action: str, parameters: dict[str, Any]) -> dict[
     if action == "model-export":
         from stock_trading.runtime.packages import export_package
         from dataclasses import replace
-        return export_package(replace(config, active_model_id=selected.model_id))
+        if parameters.get("model") or parameters.get("modelVersionId") is not None:
+            model_dir, _ = _selected_model_directory(config, selected.model_id, parameters.get("modelVersionId"))
+        else:
+            model_dir = selected.model_dir(config.model_dir)
+        return export_package(replace(config, active_model_id=selected.model_id, model_dir=model_dir.parent))
     if action == "model-import":
         from stock_trading.runtime.packages import import_package
         return import_package(config, parameters["packageId"])
     if action == "model-activate":
-        return _activate_local_model(config, selected.model_id)
+        return _activate_local_model(config, selected.model_id, parameters.get("modelVersionId"))
     raise ValueError("不支持的命令")
 
 
-def _activate_local_model(config: AppConfig, model_id: str) -> dict[str, Any]:
-    """将本地 data/models/trained/{model_id} 直接激活，写入 SQLite runtime_model。"""
+def _model_artifact_status(runtime_dir: Path, model_id: str, artifact_path: str, artifact_hash: str, hashes: dict[Path, str]) -> str:
+    import hashlib
+
+    artifact = Path(artifact_path).resolve()
+    if not artifact.is_relative_to(runtime_dir):
+        return "INVALID_PATH"
+    if not artifact.is_file():
+        return "MISSING"
+    if len(artifact.parents) < 4:
+        return "INVALID_PATH"
+    release_root = artifact.parents[3]
+    if (artifact != release_root / "models" / "trained" / model_id / "model.pkl"
+            or (release_root != runtime_dir and not release_root.is_relative_to(runtime_dir / "releases"))):
+        return "INVALID_PATH"
+    try:
+        if artifact not in hashes:
+            with artifact.open("rb") as stream:
+                hashes[artifact] = hashlib.file_digest(stream, "sha256").hexdigest()
+        return "AVAILABLE" if hashes[artifact] == artifact_hash else "HASH_MISMATCH"
+    except OSError:
+        return "UNREADABLE"
+
+
+def model_artifact_statuses(config: AppConfig) -> dict[str, str]:
+    import sqlite3
+    from contextlib import closing
+
+    runtime_dir = config.state_db_path.parents[1].resolve()
+    with closing(sqlite3.connect(config.state_db_path.resolve().as_uri() + "?mode=ro", uri=True)) as connection:
+        rows = connection.execute("SELECT id, model_id, artifact_path, artifact_hash FROM model_version").fetchall()
+    hashes: dict[Path, str] = {}
+    return {str(row[0]): _model_artifact_status(runtime_dir, row[1], row[2], row[3], hashes) for row in rows}
+
+
+def _selected_model_directory(config: AppConfig, model_id: str, model_version_id: int | None = None):
+    import sqlite3
+    from contextlib import closing
+
+    runtime_dir = config.state_db_path.parents[1].resolve()
+    row = None
+    if config.state_db_path.is_file():
+        with closing(sqlite3.connect(config.state_db_path.resolve().as_uri() + "?mode=ro", uri=True)) as connection:
+            if connection.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='model_version'").fetchone():
+                if model_version_id is None:
+                    row = connection.execute(
+                        "SELECT artifact_path, artifact_hash FROM model_version WHERE model_id = ? AND status IN ('READY', 'ACTIVE') ORDER BY id DESC LIMIT 1",
+                        (model_id,),
+                    ).fetchone()
+                else:
+                    row = connection.execute(
+                        "SELECT artifact_path, artifact_hash FROM model_version WHERE id = ? AND model_id = ? AND status IN ('READY', 'ACTIVE')",
+                        (model_version_id, model_id),
+                    ).fetchone()
+    if row:
+        status = _model_artifact_status(runtime_dir, model_id, row[0], row[1], {})
+        if status != "AVAILABLE":
+            reasons = {"MISSING": "模型文件不存在", "HASH_MISMATCH": "模型文件与登记的哈希不一致",
+                       "INVALID_PATH": "模型制品路径无效", "UNREADABLE": "模型文件无法读取"}
+            raise ValueError(reasons[status])
+        artifact = Path(row[0]).resolve()
+        return artifact.parent, artifact.parents[3]
+    if model_version_id is not None:
+        raise ValueError("指定的模型版本不存在或不可用")
+    return runtime_dir / "models" / "trained" / model_id, runtime_dir
+
+
+def _activate_local_model(config: AppConfig, model_id: str, model_version_id: int | None = None) -> dict[str, Any]:
+    """激活已登记或本地模型制品。"""
     import hashlib
     import sqlite3
     from contextlib import closing
 
-    from stock_trading.research.artifacts import model_artifacts_valid, validate_model_artifacts
+    from stock_trading.research.artifacts import validate_model_artifacts
     from stock_trading.research.config import resolve_model_spec
     from stock_trading.runtime.jobs import now
 
     spec = resolve_model_spec(model_id)
-    model_dir = config.model_dir / spec.model_id
+    model_dir, release_root = _selected_model_directory(config, spec.model_id, model_version_id)
     if not model_dir.is_dir():
         raise ValueError(f"本地模型目录不存在：{model_dir}")
     validate_model_artifacts(model_dir, spec)
@@ -170,8 +250,7 @@ def _activate_local_model(config: AppConfig, model_id: str) -> dict[str, Any]:
     artifact_path = model_dir / "model.pkl"
     artifact_hash = hashlib.sha256(artifact_path.read_bytes()).hexdigest()
 
-    runtime_dir = config.state_db_path.parents[1]  # data/
-    runtime_root = str(runtime_dir.resolve())
+    runtime_root = str(release_root)
     activated_at = now()
 
     with closing(sqlite3.connect(config.state_db_path)) as connection:
@@ -195,4 +274,4 @@ def _activate_local_model(config: AppConfig, model_id: str) -> dict[str, Any]:
         "releaseRoot": runtime_root,
     }
 
-# AI_GENERATE_END------
+# AI_GENERATE_END---------

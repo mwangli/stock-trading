@@ -1,4 +1,4 @@
-# AI_GENERATE_START- -----
+# AI_GENERATE_START-- -----
 
 from __future__ import annotations
 
@@ -85,6 +85,8 @@ def collect_workflow(
             collection[collection_type] = {"status": "SUCCESS"} | result
             LOGGER.info("采集阶段完成：类型=%s", collection_type)
 
+    if "daily" in collection_types and "daily" not in errors:
+        collection["stockInfo"] = _refresh_stock_info(config)
     summary = {
         "status": "PARTIAL" if errors else "SUCCESS",
         "types": list(collection_types),
@@ -428,6 +430,8 @@ def derive_workflow(
         result["minute1"] = raw_store.rebuild_minute1_summaries(
             daily_ready, start_date, end_date
         )
+    if not result["indicators"]["failedCodes"]:
+        result["stockInfo"] = _refresh_stock_info(config)
     return {
         "startDate": start_date.isoformat(),
         "endDate": end_date.isoformat(),
@@ -436,7 +440,18 @@ def derive_workflow(
     }
 
 
+def _refresh_stock_info(config: AppConfig) -> dict[str, str]:
+    from stock_trading.state.stock_info import refresh_stock_info
+
+    try:
+        updated = refresh_stock_info(config.market_dir, config.state_db_path)
+    except Exception as error:
+        LOGGER.exception("股票信息快照刷新失败")
+        return {"status": "FAILED", "error": str(error)}
+    return {"status": "SUCCESS" if updated else "SKIPPED"}
+
+
 def _minute5_date_batches(dates: list[date]) -> list[list[date]]:
     """BaoStock 单连接按完整日期范围查询，避免按年度重复请求和写盘。"""
     return [dates] if dates else []
-# AI_GENERATE_END- -----
+# AI_GENERATE_END-- -----

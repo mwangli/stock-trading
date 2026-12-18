@@ -1,10 +1,11 @@
-# AI_GENERATE_START----
+# AI_GENERATE_START-------
 
 from __future__ import annotations
 
 import hmac
 import json
 import os
+import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -25,12 +26,21 @@ class CoreServer(ThreadingHTTPServer):
     def __init__(self, address: tuple[str, int], home: Path, token: str) -> None:
         self.home = home
         self.token = token
+        self.local_mode = os.getenv("STOCK_CORE_MODE", "server") == "local"
         self.store = JobStore(home)
         try:
             self.store.recover()
         except BusyError:
             pass
         super().__init__(address, CoreHandler)
+        from stock_trading.state.stock_info import refresh_stock_info
+        threading.Thread(
+            target=refresh_stock_info,
+            args=(self.home / "data/market", self.home / "data/state/trading.db"),
+            kwargs={"initialize_only": True},
+            name="stock-info-initialize",
+            daemon=True,
+        ).start()
 
 
 class CoreHandler(BaseHTTPRequestHandler):
@@ -98,8 +108,13 @@ class CoreHandler(BaseHTTPRequestHandler):
                     store.recover()
                 except BusyError:
                     pass
-                if path.path == "/internal/command/catalog":
+                if path.path == "/internal/model/artifact-status":
+                    from stock_trading.runtime.operations import model_artifact_statuses
+                    result = model_artifact_statuses(AppConfig.from_env(project_dir=self.server.home))
+                elif path.path == "/internal/command/catalog":
                     result = catalog("server")
+                    if self.server.local_mode:
+                        result["commands"] += [item for item in catalog("local")["commands"] if item["action"] == "model-export"]
                 elif path.path == "/internal/research/list":
                     params = parse_qs(path.query)
                     limit = int(params.get("limit", ["50"])[0])
@@ -166,7 +181,8 @@ class CoreHandler(BaseHTTPRequestHandler):
                 return
             if request.get("source") not in {"WEB", "CRON", "CLI"}:
                 request["source"] = "WEB"
-            self._send(202, store.submit(request, "server"))
+            environment = "local" if self.server.local_mode and request.get("action") == "model-export" else "server"
+            self._send(202, store.submit(request, environment))
         except (BusyError, ResearchConflict) as error:
             self._send(409, {"message": str(error)})
         except KeyError:
@@ -196,4 +212,4 @@ def main() -> None:
 if __name__ == "__main__":
     main()
 
-# AI_GENERATE_END----
+# AI_GENERATE_END-------

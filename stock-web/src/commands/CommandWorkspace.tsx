@@ -1,4 +1,4 @@
-// AI_GENERATE_START--
+// AI_GENERATE_START---
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Alert, Button, Card, Col, Descriptions, Empty, Form, Input, InputNumber, Row, Select, Space, Switch, Table, Tabs, Tag, Typography } from 'antd';
@@ -215,7 +215,11 @@ export default function CommandWorkspace({ transport, local = false }: { transpo
   };
 
   const upload = async () => {
-    if (!packageFile || !transport.upload) return;
+    if (!packageFile || !transport.upload || pending || submitting || uploading) return;
+    if (!catalog?.commands.some((item) => item.action === 'model-import')) {
+      setError('当前环境不支持导入模型包');
+      return;
+    }
     if (packageFile.size > 512 * 1024 * 1024) {
       setError('模型包不能超过 512 MiB');
       return;
@@ -225,9 +229,8 @@ export default function CommandWorkspace({ transport, local = false }: { transpo
     try {
       const result = await transport.upload(packageFile);
       setUploadedPackage(result);
-      if (catalog?.commands.some((item) => item.action === 'model-import') && !pending) {
-        setAction('model-import');
-      }
+      setAction('model-import');
+      await execute({ requestId: requestId(), action: 'model-import', parameters: { packageId: result.packageId } });
     } catch (failure) {
       setError(commandError(failure));
     } finally {
@@ -304,10 +307,10 @@ export default function CommandWorkspace({ transport, local = false }: { transpo
         ...(transport.upload ? [{ key: 'package', label: '模型包交付', children: (
           <Card title="模型包交付">
             <Space orientation="vertical" style={{ width: '100%' }}>
-              <Typography.Text type="secondary">仅接受可信本地研究环境导出的 ZIP；上传暂存不代表模型已经启用。</Typography.Text>
-              <label className="command-file-label">选择模型包（最大 512 MiB）<input type="file" accept=".zip,application/zip" disabled={uploading} onChange={(event) => { setPackageFile(event.target.files?.[0] ?? null); setUploadedPackage(null); }} /></label>
-              <Button icon={<UploadOutlined />} disabled={!packageFile} loading={uploading} onClick={() => void upload()}>上传到暂存区</Button>
-              {uploadedPackage && <Alert type="success" title="模型包已暂存" description={<><div>包标识：{uploadedPackage.packageId}</div><div>请检查“导入模型”命令参数后执行，查看任务结果确认是否启用。</div><Button onClick={() => setActiveTab('commands')}>前往业务命令</Button></>} />}
+              <Typography.Text type="secondary">仅接受可信本地研究环境导出的 ZIP；上传后提交导入任务，导入成功后为待激活状态，不会切换当前模型。</Typography.Text>
+              <label className="command-file-label">选择模型包（最大 512 MiB）<input type="file" accept=".zip,application/zip" disabled={uploading || submitting || !!pending} onChange={(event) => { setPackageFile(event.target.files?.[0] ?? null); setUploadedPackage(null); }} /></label>
+              <Button icon={<UploadOutlined />} disabled={!packageFile || submitting || !!pending} loading={uploading} onClick={() => void upload()}>上传并导入</Button>
+              {uploadedPackage && <Alert type="info" title="模型包已上传" description={<><div>包标识：{uploadedPackage.packageId}</div><div>导入结果以执行记录为准；导入不会激活模型。</div><Button onClick={() => setActiveTab('runs')}>查看执行记录</Button></>} />}
             </Space>
           </Card>
         ) }] : []),
@@ -316,4 +319,4 @@ export default function CommandWorkspace({ transport, local = false }: { transpo
   );
 }
 
-// AI_GENERATE_END--
+// AI_GENERATE_END---

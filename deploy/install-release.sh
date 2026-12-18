@@ -23,19 +23,15 @@ if [ ! -f "$root/docker-compose.yml" ] && [ "$selection" != all ]; then
   echo 'The initial deployment requires all modules.' >&2; exit 1
 fi
 
+[ ! -f "$stage/images.tar" ] || docker load --input "$stage/images.tar"
 for module in "${modules[@]}"; do
-  case "$module" in
-    stock-core) base=python:3.12.0-slim ;;
-    stock-server) base=eclipse-temurin:17-jre-jammy ;;
-    stock-web) base=nginx:1.27-alpine ;;
-  esac
-  docker image inspect "$base" >/dev/null 2>&1 || { echo "Missing local base image: $base" >&2; exit 1; }
-  build_args=()
   if [ "$module" = stock-core ]; then
-    build_args+=(--build-arg PYPI_INDEX_URL=https://pypi.tuna.tsinghua.edu.cn/simple)
-    build_args+=(--build-arg PYPI_FILES_URL=https://pypi.tuna.tsinghua.edu.cn)
+    dependency_hash="$(cd "$stage/stock-core" && for file in Dockerfile.dependencies pyproject.toml uv.lock; do tr -d '\r' < "$file" | sha256sum | cut -d' ' -f1; done | sha256sum | cut -d' ' -f1)"
+    dependency_image="stock-trading/core-deps:$dependency_hash"
+    docker image inspect "$dependency_image" >/dev/null 2>&1 || { echo "Missing dependency image: $dependency_image" >&2; exit 1; }
+    docker build --platform linux/amd64 --pull=false --build-arg "DEPENDENCY_IMAGE=$dependency_image" --tag "stock-trading/$module:$release_id" --file "$stage/stock-core/Dockerfile" "$stage"
   fi
-  DOCKER_BUILDKIT=0 docker build --pull=false "${build_args[@]}" --tag "stock-trading/$module:$release_id" --file "$stage/$module/Dockerfile" "$stage"
+  docker image inspect "stock-trading/$module:$release_id" >/dev/null
 done
 
 backup="$root/.deploy-previous"

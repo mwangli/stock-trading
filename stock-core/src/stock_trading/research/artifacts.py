@@ -1,4 +1,4 @@
-# AI_GENERATE_START----------- -------------------------
+# AI_GENERATE_START----------- --------------------------
 
 from __future__ import annotations
 
@@ -262,7 +262,7 @@ def research_input_fingerprint(
     dependencies: dict[str, str] = {}
     for name in ("numpy", "pandas", "pyarrow", "pyqlib", "lightgbm", "xgboost"):
         try:
-            dependencies[name] = version(name)
+            dependencies[name] = version("xgboost-cpu" if name == "xgboost" else name)
         except PackageNotFoundError:
             dependencies[name] = "MISSING"
     payload = {
@@ -330,4 +330,4 @@ def _fingerprint_hash(payload: object) -> str:
     return hashlib.sha256(encoded).hexdigest()
 
 
-# AI_GENERATE_END----------- -------------------------
+# AI_GENERATE_END----------- --------------------------

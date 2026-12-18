@@ -1,4 +1,4 @@
-# AI_GENERATE_START--
+# AI_GENERATE_START---
 
 from __future__ import annotations
 
@@ -389,7 +389,7 @@ def run_candidate_study(prepared_dir: Path, market_dir: Path, output_dir: Path, 
     manifest = {"createdAt": datetime.now(timezone.utc).isoformat(), "start": start.isoformat(), "end": end.isoformat(), "candidates": CANDIDATES, "capital": 10000, "positionSlots": 1, "fees": 0, "assumedSlippageBps": 0, "sameDayRebuyAllowed": False, "holdingPolicy": "FIXED_NEXT_TRADING_DAY", "baselineSelection": "validation_only", "shadow": "return_gru", "rolling": {"enabled": rolling, "trainMonths": 12, "validMonths": 3, "testMonths": 3, "stepMonths": 3, "purgeDays": 2}, "genuinelyUntouchedHoldoutMonths": 0, "liveOrders": False, "activation": False}
     source_dir = Path(__file__).parent
     manifest["sourceSha256"] = {name: hashlib.sha256((source_dir / name).read_bytes()).hexdigest() for name in ("candidates.py", "candidate_data.py", "sequence.py", "backtest.py", "model.py", "config.py", "dataset.py", "ranking.py")}
-    manifest["libraryVersions"] = {name: version(name) for name in ("pandas", "numpy", "pyqlib", "lightgbm", "xgboost", "torch", "scikit-learn")}
+    manifest["libraryVersions"] = {name: version("xgboost-cpu" if name == "xgboost" else name) for name in ("pandas", "numpy", "pyqlib", "lightgbm", "xgboost", "torch", "scikit-learn")}
     write_json(output_dir / "study-frozen.json", manifest)
     data = load_candidate_data(prepared_dir, market_dir, start, end, output_dir)
     if data.observations["label"].notna().sum() == 0:
@@ -424,4 +424,4 @@ def run_candidate_study(prepared_dir: Path, market_dir: Path, output_dir: Path, 
     write_json(output_dir / "report.json", report)
     return report
 
-# AI_GENERATE_END--
+# AI_GENERATE_END---

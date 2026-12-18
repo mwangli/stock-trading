@@ -56,6 +56,10 @@ public class CoreCommandService {
                 .build();
     }
 
+    public ResponseEntity<ApiResponse<JsonNode>> modelArtifactStatus() {
+        return get("/internal/model/artifact-status");
+    }
+
     public ResponseEntity<ApiResponse<JsonNode>> catalog() {
         return get("/internal/command/catalog");
     }

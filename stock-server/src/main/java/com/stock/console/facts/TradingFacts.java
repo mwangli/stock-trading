@@ -147,8 +147,9 @@ public class TradingFacts {
             ORDER BY trade.gross_return DESC, trade.gross_profit DESC, trade.sell_time DESC
             """;
     private static final String MODELS_SQL = """
-            SELECT model.id, model.model_name, model.feature_set,
-                   CASE WHEN rm.model_id IS NOT NULL THEN 'ACTIVE' ELSE model.status END AS status,
+            SELECT model.id, model.model_id, model.model_name, model.feature_set,
+                   CASE WHEN rm.model_id IS NOT NULL THEN 'ACTIVE'
+                        WHEN model.status = 'ACTIVE' THEN 'READY' ELSE model.status END AS status,
                    model.artifact_hash, model.artifact_path, model.metrics_json,
                    model.created_at, coalesce(prediction_stats.prediction_count, 0) AS prediction_count,
                    coalesce(trade_stats.realized_trade_count, 0) AS realized_trade_count,
@@ -156,7 +157,8 @@ public class TradingFacts {
                    coalesce(trade_stats.net_profit, 0) AS net_profit,
                    trade_stats.net_return, trade_stats.last_sell_time
             FROM trading.model_version model
-            LEFT JOIN trading.runtime_model rm ON rm.model_id = model.model_id AND rm.singleton = 1
+            LEFT JOIN trading.runtime_model rm ON rm.model_id = model.model_id
+              AND rm.artifact_hash = model.artifact_hash AND rm.singleton = 1
             LEFT JOIN (
                 SELECT model_version_id, count(*) AS prediction_count
                 FROM trading.prediction_rank GROUP BY model_version_id
@@ -494,7 +496,7 @@ public class TradingFacts {
             return result;
         }
         try (Connection connection = openReadOnly()) {
-            result.put("versions", query(connection, MODELS_SQL, 20));
+            result.put("versions", query(connection, MODELS_SQL, 500));
             result.put("predictions", query(connection, PREDICTIONS_SQL, 20));
             result.put("evaluations", query(connection, EVALUATIONS_SQL, 20));
             result.put("trainingRequests", query(connection, TRAINING_REQUESTS_SQL, 20));

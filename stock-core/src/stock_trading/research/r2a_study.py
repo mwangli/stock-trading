@@ -1,4 +1,4 @@
-# AI_GENERATE_START-
+# AI_GENERATE_START--
 
 from __future__ import annotations
 
@@ -223,7 +223,7 @@ def run_r2a_study(
         "activation": False,
         "sourceSha256": _source_hashes(),
         "libraryVersions": {
-            name: version(name)
+            name: version("xgboost-cpu" if name == "xgboost" else name)
             for name in ("pandas", "numpy", "pyqlib", "lightgbm", "xgboost", "scikit-learn")
         },
     }
@@ -314,4 +314,4 @@ def run_r2a_study(
     return report
 
 
-# AI_GENERATE_END-
+# AI_GENERATE_END--

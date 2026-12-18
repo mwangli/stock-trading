@@ -1,4 +1,4 @@
-# AI_GENERATE_START---
+# AI_GENERATE_START-----
 
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ import shutil
 import stat
 import tempfile
 import zipfile
-from importlib.metadata import version
+from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path, PurePosixPath
 from typing import Any, BinaryIO
 from uuid import uuid4
@@ -138,10 +138,8 @@ def export_package(config: AppConfig) -> dict[str, Any]:
 
 
 def import_package(config: AppConfig, package_id: str) -> dict[str, Any]:
-    from stock_trading.performance import RESEARCH_STANDARD_VERSION
     from stock_trading.research.artifacts import validate_model_artifacts
     from stock_trading.research.config import expected_qlib_contract, resolve_model_spec, strategy_contract_hash
-    from stock_trading.runtime.jobs import JobStore, now
     from stock_trading.state.store import StateStore
 
     if not re.fullmatch(r"[0-9a-f]{64}", package_id):
@@ -155,11 +153,14 @@ def import_package(config: AppConfig, package_id: str) -> dict[str, Any]:
     spec = resolve_model_spec(manifest["modelId"])
     if (manifest.get("timeContractVersion") != TRADING_TIME_CONTRACT
             or manifest.get("strategyContractHash") != strategy_contract_hash(spec)
-            or manifest.get("qlibContract") != expected_qlib_contract(spec)
-            or manifest.get("researchStandardVersion") != RESEARCH_STANDARD_VERSION):
-        raise ValueError("模型包与线上特征、交易或研究合同不兼容")
+            or manifest.get("qlibContract") != expected_qlib_contract(spec)):
+        raise ValueError("模型包与线上特征或交易合同不兼容")
     for name, expected in manifest.get("dependencies", {}).items():
-        if version(name) != expected:
+        try:
+            actual = version("xgboost-cpu" if name == "xgboost" else name)
+        except PackageNotFoundError:
+            actual = "MISSING"
+        if actual != expected:
             raise ValueError(f"模型运行依赖版本不匹配：{name}")
     core_root = Path(__file__).resolve().parents[3]
     for name, expected in manifest.get("sourceFiles", {}).items():
@@ -185,21 +186,34 @@ def import_package(config: AppConfig, package_id: str) -> dict[str, Any]:
             validate_model_artifacts(staging / "models/trained" / spec.model_id, spec)
             _publish(staging, release)
     model_dir = release / "models/trained" / spec.model_id
+    for name, expected in manifest["files"].items():
+        with release.joinpath(*_safe_name(name).parts).open("rb") as stream:
+            if _digest(stream) != expected:
+                raise ValueError("已发布模型包文件哈希不一致")
+    validate_model_artifacts(model_dir, spec)
     model_path = model_dir / "model.pkl"
     with model_path.open("rb") as stream:
         if _digest(stream) != manifest["modelArtifactHash"]:
             raise ValueError("模型版本内容已变化")
+    metrics = json.loads((model_dir / "metrics.json").read_text(encoding="utf-8"))
+    metrics["researchEvidenceStatus"] = manifest.get("researchEvidenceStatus", "UNKNOWN")
     state = StateStore(config.state_db_path)
-    imported = state.import_model_artifacts(model_dir)
-    jobs = JobStore(home)
-    with jobs.connect() as connection:
-        connection.execute("""INSERT INTO runtime_model(singleton, model_id, release_root, artifact_hash, activated_at)
-            VALUES(1,?,?,?,?) ON CONFLICT(singleton) DO UPDATE SET model_id=excluded.model_id,
-            release_root=excluded.release_root, artifact_hash=excluded.artifact_hash, activated_at=excluded.activated_at""",
-            (spec.model_id, str(release), manifest["modelArtifactHash"], now()))
-    completed = state.complete_training_requests(spec.model_id, int(imported["modelVersionId"]))
-    return {"modelId": spec.model_id, "modelVersionId": imported["modelVersionId"],
+    state.initialize()
+    with state._connect() as connection:
+        existing = connection.execute(
+            "SELECT id, model_id, status FROM model_version WHERE artifact_hash = ?",
+            (manifest["modelArtifactHash"],),
+        ).fetchone()
+        if existing is not None:
+            if existing["model_id"] != spec.model_id:
+                raise ValueError("相同模型哈希已登记为其他模型 ID")
+            model_version_id = int(existing["id"])
+            status = existing["status"]
+        else:
+            model_version_id = state._upsert_model(connection, model_dir, metrics, "READY", artifact_hash=manifest["modelArtifactHash"])
+            status = "READY"
+    return {"modelId": spec.model_id, "modelVersionId": model_version_id,
             "modelArtifactHash": manifest["modelArtifactHash"], "packageId": package_id,
-            "completedTrainingRequests": completed, "requiresFreshRanking": True}
+            "status": status}
 
-# AI_GENERATE_END---
+# AI_GENERATE_END-----

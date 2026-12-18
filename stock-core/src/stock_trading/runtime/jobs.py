@@ -1,4 +1,4 @@
-# AI_GENERATE_START-----
+# AI_GENERATE_START------
 
 from __future__ import annotations
 
@@ -128,6 +128,8 @@ class JobStore:
                 CREATE INDEX IF NOT EXISTS idx_parquet_index_file_root_category
                     ON parquet_index_file(root_path, category_key);
             """)
+            from stock_trading.state.stock_info import install_model_triggers
+            install_model_triggers(connection)
 
     @contextmanager
     def connect(self) -> Iterator[sqlite3.Connection]:
@@ -249,4 +251,4 @@ class JobStore:
             text = stream.read().decode("utf-8", errors="replace")
         return {"lines": redact(text.splitlines()[-500:])}
 
-# AI_GENERATE_END-----
+# AI_GENERATE_END------

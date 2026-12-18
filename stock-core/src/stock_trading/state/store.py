@@ -1,4 +1,4 @@
-# AI_GENERATE_START--------------------- --------------------------------------------------------------------------------
+# AI_GENERATE_START---------------------- --------------------------------------------------------------------------------
 
 from __future__ import annotations
 
@@ -382,6 +382,9 @@ class StateStore(SQLiteStateDatabase):
                 deleted[table] = connection.execute(
                     f"DELETE FROM {table} WHERE {condition}", (cutoff,)
                 ).rowcount
+            if deleted["prediction_rank"]:
+                from stock_trading.state.stock_info import refresh_ranking
+                refresh_ranking(connection)
 
         deleted_rows = sum(deleted.values())
         if deleted_rows:
@@ -436,6 +439,8 @@ class StateStore(SQLiteStateDatabase):
                     connection, model_dir, metrics, model_status
                 )
                 prediction_rows = self._upsert_predictions(connection, model_id, rankings)
+                from stock_trading.state.stock_info import refresh_ranking
+                refresh_ranking(connection)
             set_log_context(progress="-/-", target="模型制品")
             LOGGER.info("提交事务并记录成功状态")
             self._finish_run(business_key, "SUCCESS", None)
@@ -704,6 +709,11 @@ class StateStore(SQLiteStateDatabase):
                     _now(),
                 ),
             )
+            connection.execute(
+                "UPDATE stock_info SET permission_status=?, permission_observed_at=? WHERE code=?",
+                (permission["status"], permission["observedAt"],
+                 permission["instrument"][:2].lower() + "." + permission["instrument"][2:]),
+            )
             row = connection.execute(
                 "SELECT * FROM broker_stock_permission WHERE instrument = ?",
                 (permission["instrument"],),
@@ -933,6 +943,8 @@ class StateStore(SQLiteStateDatabase):
                 prediction_rows = self._upsert_predictions(
                     connection, model_id, predictions
                 )
+                from stock_trading.state.stock_info import refresh_ranking
+                refresh_ranking(connection)
             self._finish_run(business_key, "SUCCESS", None)
         except BaseException as error:
             self._finish_run(business_key, "FAILED", str(error))
@@ -1835,4 +1847,4 @@ def _research_result_row(row: sqlite3.Row) -> dict[str, Any]:
     return payload
 
 
-# AI_GENERATE_END--------------------- --------------------------------------------------------------------------------
+# AI_GENERATE_END---------------------- --------------------------------------------------------------------------------

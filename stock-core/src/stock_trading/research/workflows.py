@@ -1,4 +1,4 @@
-# AI_GENERATE_START-----6-- ------------
+# AI_GENERATE_START-----6-- -------------
 
 from __future__ import annotations
 
@@ -9,6 +9,7 @@ import shutil
 from dataclasses import asdict, replace
 from datetime import date, time, timedelta
 from pathlib import Path
+from uuid import uuid4
 
 import pandas as pd
 import numpy as np
@@ -56,6 +57,10 @@ from stock_trading.research.config import (
     strategy_contract_hash,
 )
 from stock_trading.research.model import (
+    ConfiguredResearchModel,
+    _prediction_context,
+    _prediction_features,
+    _prediction_scores,
     automatic_model_segments,
     create_research_model,
     walk_forward_model_segments,
@@ -128,12 +133,100 @@ def prepare_workflow(
     }
 
 
+def _rank_inputs(
+    config: AppConfig, spec: ModelSpec, prediction_date: date
+) -> tuple[ConfiguredResearchModel, Path, set[str], dict[str, object]]:
+    state_store = StateStore(config.state_db_path)
+    if spec.data_level == "L3":
+        _assert_task_success(state_store, "COLLECT_MINUTE1", prediction_date)
+    else:
+        _assert_task_success(state_store, "COLLECT_DAILY", prediction_date)
+    if spec.feature_frequency == "minute5":
+        _assert_task_success(state_store, "COLLECT_MINUTE5", prediction_date)
+    store = ParquetMarketStore(config.market_dir)
+    model = create_research_model(config, spec)
+    metadata_codes = live_codes(store.read_stock_basics(), prediction_date)
+    if spec.feature_frequency == "minute5":
+        current_codes = minute5_codes_on(store, metadata_codes, prediction_date)
+    elif spec.feature_frequency == "minute1_morning":
+        current_codes = minute1_codes_on(
+            ParquetMarketStore(config.market_dir, source="derived"),
+            metadata_codes,
+            prediction_date,
+        )
+    else:
+        current_codes = metadata_codes
+    expected_instruments = {normalize_instrument(code) for code in current_codes}
+    available_instruments = model.available_instruments(prediction_date)
+    if available_instruments is None:
+        raise ValueError(
+            f"Qlib 未覆盖目标日期：{prediction_date.isoformat()}；"
+            "请先执行 stock model-prepare"
+        )
+    ready_instruments = expected_instruments & available_instruments
+    quality = require_data_quality(
+        "rank", len(expected_instruments), len(ready_instruments), config.data_quality_min_ratio
+    )
+    if not ready_instruments:
+        raise ValueError(f"目标日期没有可排名股票：{prediction_date}")
+    model_dir = model_directory(config.model_dir, spec)
+    if not model_artifacts_valid(model_dir, spec):
+        raise ValueError(
+            f"模型制品不存在或不完整：{spec.model_id}；请先执行 stock model-train"
+        )
+    return model, model_dir, ready_instruments, quality
+
+
+def verify_rank_workflow(
+    config: AppConfig, spec: ModelSpec, prediction_date: date
+) -> dict[str, object]:
+    now = shanghai_now()
+    if prediction_date > now.date() or (
+        prediction_date == now.date() and now.time() < time.fromisoformat(spec.strategy.rank_ready_time)
+    ):
+        raise ValueError(f"{spec.data_level} 排名只能在 {spec.strategy.rank_ready_time} 后生成")
+    model, model_dir, ready_instruments, quality = _rank_inputs(config, spec, prediction_date)
+    model_path = model_dir / "model.pkl"
+    with model_path.open("rb") as stream:
+        artifact_hash = hashlib.file_digest(stream, "sha256").hexdigest()
+    metrics, calendar = _prediction_context(spec, model.qlib_dir, model_dir, prediction_date)
+    features = _prediction_features(spec, model.qlib_dir, prediction_date, metrics["segments"], calendar)
+    if features.empty:
+        raise ValueError(f"目标日期没有可用模型特征：{prediction_date}")
+    scored = _prediction_scores(model_dir, features, ready_instruments)
+    if scored.empty:
+        raise ValueError(f"目标日期没有可排名股票：{prediction_date}")
+    with model_path.open("rb") as stream:
+        if hashlib.file_digest(stream, "sha256").hexdigest() != artifact_hash:
+            raise ValueError("验证排名期间模型制品发生变化")
+    ranking = scored.reset_index().sort_values(
+        ["datetime", "score", "instrument"], ascending=[True, False, True]
+    ).reset_index(drop=True)
+    ranking["model_rank"] = range(1, len(ranking) + 1)
+    ranking["generated_at"] = utc_now().isoformat()
+    ranking["model_artifact_hash"] = artifact_hash
+    output_dir = config.state_db_path.parents[1] / "research" / "model-rank-verification" / spec.model_id / artifact_hash
+    output_dir.mkdir(parents=True, exist_ok=True)
+    output = output_dir / f"ranking-{prediction_date.isoformat()}-{uuid4().hex}.parquet"
+    ranking.to_parquet(output, index=False)
+    return {
+        "modelId": spec.model_id,
+        "modelArtifactHash": artifact_hash,
+        "featureDate": prediction_date.isoformat(),
+        "generatedAt": ranking["generated_at"].iloc[0],
+        "universeRows": len(features),
+        "rankingRows": len(ranking),
+        "path": str(output),
+        "dataQuality": quality,
+        "purpose": "VERIFICATION_ONLY",
+    }
+
+
 def rank_workflow(
     config: AppConfig, spec: ModelSpec, prediction_date: date | None
 ) -> dict[str, object]:
     """按模型信号截止时间生成完整横截面排名。"""
     now = shanghai_now()
-    store = ParquetMarketStore(config.market_dir)
     if prediction_date is None:
         prediction_date = (
             now.date()
@@ -157,48 +250,7 @@ def rank_workflow(
     )
     LOGGER.info("开始生成完整横截面预测：预测日期=%s", prediction_date)
     state_store = StateStore(config.state_db_path)
-    if spec.data_level == "L3":
-        _assert_task_success(state_store, "COLLECT_MINUTE1", prediction_date)
-    else:
-        _assert_task_success(state_store, "COLLECT_DAILY", prediction_date)
-    if spec.feature_frequency == "minute5":
-        _assert_task_success(state_store, "COLLECT_MINUTE5", prediction_date)
-    model = create_research_model(config, spec)
-    stocks = store.read_stock_basics()
-    metadata_codes = live_codes(stocks, prediction_date)
-    if spec.feature_frequency == "minute5":
-        current_codes = minute5_codes_on(store, metadata_codes, prediction_date)
-    elif spec.feature_frequency == "minute1_morning":
-        current_codes = minute1_codes_on(
-            ParquetMarketStore(config.market_dir, source="derived"),
-            metadata_codes,
-            prediction_date,
-        )
-    else:
-        current_codes = metadata_codes
-    expected_instruments = {
-        normalize_instrument(code) for code in current_codes
-    }
-    available_instruments = model.available_instruments(prediction_date)
-    if available_instruments is None:
-        raise ValueError(
-            f"Qlib 未覆盖目标日期：{prediction_date.isoformat()}；"
-            "请先执行 stock model-prepare"
-        )
-    ready_instruments = expected_instruments & available_instruments
-    quality = require_data_quality(
-        "rank",
-        len(expected_instruments),
-        len(ready_instruments),
-        config.data_quality_min_ratio,
-    )
-    if not ready_instruments:
-        raise ValueError(f"目标日期没有可排名股票：{prediction_date}")
-    model_dir = model_directory(config.model_dir, spec)
-    if not model_artifacts_valid(model_dir, spec):
-        raise ValueError(
-            f"模型制品不存在或不完整：{spec.model_id}；请先执行 stock model-train"
-        )
+    model, model_dir, ready_instruments, quality = _rank_inputs(config, spec, prediction_date)
     prediction_path = prediction_artifact_path(model_dir, prediction_date)
     existing = _existing_prediction_summary(
         model_dir,
@@ -1459,4 +1511,4 @@ def _assert_task_success(
     )
 
 
-# AI_GENERATE_END-----6-- ------------
+# AI_GENERATE_END-----6-- -------------
