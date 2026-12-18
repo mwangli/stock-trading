@@ -1,4 +1,4 @@
-# AI_GENERATE_START---1 -----
+# AI_GENERATE_START---2 -----
 
 from __future__ import annotations
 
@@ -17,6 +17,12 @@ from uuid import uuid4
 from stock_trading.config import AppConfig, TRADING_TIME_CONTRACT
 
 MAX_PACKAGE_BYTES = 512 * 1024 * 1024
+
+# 已交付 v3 包可能包含修复前的导入器源码哈希。
+_V3_LEGACY_IMPORTER_HASHES = {
+    "da8208f2d970701da2ae593212bb51fa18ed45b631cee85a32a3b3980e7f5984",
+    "f6d36c0143687fd0bc4c1bbc2617e407b538ac636c261a0587dc8a2e8c413b54",
+}
 
 
 def _digest(stream: BinaryIO) -> str:
@@ -177,9 +183,21 @@ def import_package(config: AppConfig, package_id: str) -> dict[str, Any]:
         relative = _safe_name(name)
         if name != "pyproject.toml" and not name.startswith("src/stock_trading/"):
             raise ValueError("模型源码清单无效")
-        with core_root.joinpath(*relative.parts).open("rb") as source:
-            if _digest(source) != expected:
+        source_path = core_root.joinpath(*relative.parts)
+        if manifest["version"] == "model-deployment-v3":
+            content = source_path.read_bytes().replace(b"\r\n", b"\n")
+            valid_hashes = {
+                hashlib.sha256(content).hexdigest(),
+                hashlib.sha256(content.replace(b"\n", b"\r\n")).hexdigest(),
+            }
+            if name == "src/stock_trading/runtime/packages.py":
+                valid_hashes.update(_V3_LEGACY_IMPORTER_HASHES)
+            if expected not in valid_hashes:
                 raise ValueError("模型包与服务器核心版本不一致，请先更新对应核心镜像")
+        else:
+            with source_path.open("rb") as source:
+                if _digest(source) != expected:
+                    raise ValueError("模型包与服务器核心版本不一致，请先更新对应核心镜像")
     release = home / "data/releases" / package_id
     temporary_root = home / ".tmp"
     temporary_root.mkdir(parents=True, exist_ok=True)
@@ -226,4 +244,4 @@ def import_package(config: AppConfig, package_id: str) -> dict[str, Any]:
             "modelArtifactHash": manifest["modelArtifactHash"], "packageId": package_id,
             "status": status}
 
-# AI_GENERATE_END---1 -----
+# AI_GENERATE_END---2 -----
