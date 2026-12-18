@@ -8,9 +8,9 @@ status: SOURCE_VERIFIED
 last_verified: 2026-12-12
 slug: /operations/deployment/
 source_paths:
-  - master@deploy.sh
-  - master@stock-core/install-scheduler.sh
-  - master@stock-core/scheduler.sh
+  - master@deploy/deploy.sh
+  - master@deploy/install-release.sh
+  - master@deploy/scheduler.sh
   - master@stock-core/Dockerfile
   - master@stock-server/Dockerfile
   - master@stock-web/Dockerfile
@@ -29,13 +29,11 @@ source_paths:
 
 Compose 的 `console` 网络连接前后端，`core` 为内部网络连接 Java 与 Python，`market` 为 Python 外部数据访问。默认 Web 绑定 `127.0.0.1:8088`，生产对外入口取决于根环境中的 `STOCK_WEB_BIND`、`STOCK_WEB_PORT` 或宿主代理，不能仅凭默认文件猜测公网端口。
 
-## 镜像仓库与定时更新
+## SSH 制品部署
 
-`master` 是唯一主维护与发布来源。本地从当前提交构建 JAR、dist、wheel 和 Linux Docker 镜像，推送 ACR 版本标签和 `latest` 标签；可指定单个模块。本地不通过 SSH 发布，服务器不需要 Git、Maven 或 Node。
+`master` 是唯一发布来源。本地构建 JAR、dist 和 wheel，通过 SSH 上传，服务器使用本地基础镜像构建所选服务，不依赖本机 Docker、服务器 Git、Maven、Node 或应用镜像仓库。本地 Python 使用 Paramiko 读取本地 `.env` 中的服务器凭据，并校验已知主机密钥。
 
-服务器首次单独准备运行根的 Compose、环境文件、`stock-core/scheduler.sh` 和 `stock-core/install-scheduler.sh`。将三个 `STOCK_*_IMAGE` 指向对应仓库的 `latest`，并以 Cron 所属用户配置 Docker 私有仓库认证；确认配置后运行安装脚本。Cron 每 5 分钟逐个拉取镜像并执行对应服务的 Compose 更新；镜像或服务配置变化时可能重建该服务，拉取失败直接报错；更新过程使用锁避免重叠。
-
-Core 更新可能中断交易或运行中的任务，脚本不自动避开交易窗口。不同服务的镜像独立推送，更新时可能短暂混用版本；推送成功不代表线上服务已更新。应核对容器镜像、创建时间和健康状态。
+发布前备份运行根 `.env` 和 Compose 到 `.deploy-previous/`，只重启选中服务；发布 Core 时更新宿主 Cron。发布不会暂停现有 Cron，可能中断正在执行的交易或任务。
 
 不执行全局 Docker 清理；历史备份、业务数据和其他项目镜像不自动删除。链路不运行模型训练、回测或手工交易。服务启动后既有 Cron 仍按原计划工作，发布不是停用自动交易的开关。
 
@@ -43,7 +41,7 @@ Core 更新可能中断交易或运行中的任务，脚本不自动避开交易
 
 只发布所改服务，Web 改动不必重启 Core。文档源改变时：Web 制品需要重新打包 Markdown，Server 镜像也需要带入新的文档索引源，不能只上传一个静态目录就声称两端已同步。
 
-镜像推送不更新服务器上的 Compose 或 Cron 文件，此类配置需要单独同步。发布不自动备份 SQLite、回滚或清理旧镜像；SQLite 日常备份须单独安排，镜像和仓库版本需要人工检查与清理。历史备份、业务数据和其他项目镜像不自动删除。
+下一次发布会覆盖 `.deploy-previous/` 中的配置备份。失败时直接报错，需要时先人工恢复并检查，再重试；发布不备份或恢复 SQLite，SQLite 日常备份须单独安排。成功后仅清理本发布流程产生且不再使用的旧镜像，保留切换前及容器使用中的镜像；不清理历史备份或共享构建缓存。
 
 ## 挂载与凭据
 
@@ -59,7 +57,7 @@ Core 更新可能中断交易或运行中的任务，脚本不自动避开交易
 
 ## Cron 和异步任务
 
-`stock-core/scheduler.sh` 中的 Cron 配置声明 `CRON_TZ=Asia/Shanghai`，09:30 卖、14:00 买、16:10 `after-close`、20:20 `order-review`、周日 03:00 清理。调度器经 `docker compose exec -T stock-core` 提交命令，错误输出追加到 `data/logs/stock-trading.log`。
+`deploy/scheduler.sh` 中的 Cron 配置声明 `CRON_TZ=Asia/Shanghai`，09:30 卖、14:00 买、16:10 `after-close`、20:20 `order-review`、周日 03:00 清理。调度器经 `docker compose exec -T stock-core` 提交命令，错误输出追加到 `data/logs/stock-trading.log`。
 
 服务器 CLI 返回的是任务提交结果。真正的采集/交易/复盘在执行器中完成，必须核对任务终态和日志；不再把旧 Shell `flock`、旧 Wheel 安装路径或 09:35 / 13:05 调度描述为当前实现。
 

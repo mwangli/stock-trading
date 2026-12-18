@@ -120,13 +120,13 @@ stock-trading4/
 - 收盘后由 `stock after-close` 串行执行数据采集、派生、准备和排名；`stock order-review` 依次同步券商事实与评价已实现收益。线上入口统一提交到 Python 执行器，重训请求留给本地研究处理。
 - 操作系统只负责按时调用命令，券商负责交易时间、资金、权限及订单合法性的最终判断。
 
-## 镜像发布
+## SSH 部署
 
-- 发布前须获得当前请求的明确授权；通过 `deploy.sh` 从本地 `master` 提交快照构建 JAR、前端 dist、Python wheel 和 Linux 镜像，推送阿里云镜像仓库，不通过 SSH 发布。
-- 本地需要 Docker、Maven、JDK 17、Node 22.22.3 和 uv；服务器运行根为 `$HOME/stock-trading`，需要 Docker、Compose、Cron 和私有仓库拉取凭据，不需要 Git、Maven 或 Node。
-- 服务器首次须单独配置 Compose、三个镜像地址和镜像仓库认证，并安装调度；之后 Cron 每 5 分钟拉取镜像并按服务执行 Compose 更新。镜像或服务配置变化时可能重建服务；Compose 或 Cron 配置变更须单独同步。
-- 镜像更新不备份 SQLite、不自动回滚或清理历史镜像；SQLite 日常备份须单独安排。Core 更新可能中断交易和正在执行的任务，不自动避开交易窗口。
-- 部署后核对容器镜像、创建时间与健康状态；容器从服务器根 `.env` 读取运行参数，凭据不进入源码或镜像。
+- 发布前须获得当前请求的明确授权；通过 `deploy/deploy.sh` 从本地 `master` 提交快照构建 JAR、前端 dist 和 Python wheel，经 SSH 上传后由服务器构建所选镜像并切换服务，不依赖本机 Docker、服务器 Git、Maven、Node 或镜像仓库。
+- 本地需要 Maven、JDK 17、Node 22.22.3、uv 和安装了 Paramiko 的 Python；SSH 使用根 `.env` 的 `SERVER_IP`、`SERVER_USER`、`SERVER_PASS` 并校验已知主机密钥。服务器运行根为 `$HOME/stock-trading`，需要 Docker、Compose、Cron 和对应模块的本地基础镜像。
+- 首次发布使用 `all`，后续可选择单个模块；发布 Core 时更新 Cron，页面修改不要求重启交易容器。构建 Core 依赖和系统库时可能需要网络。
+- 切换前保留一份 `.env` 和 Compose 配置到 `.deploy-previous/`；失败时直接报错，需要时人工恢复。SQLite 日常备份须单独安排，发布不复制或覆盖在线数据库。
+- 发布成功后仅清理本项目未使用的旧版本镜像，保留切换前镜像；不主动清理共享构建缓存，不使用全局 Docker 清理。部署后核对容器镜像、创建时间与健康状态；发布不会暂停既有 Cron。
 
 ## 模型激活流程
 

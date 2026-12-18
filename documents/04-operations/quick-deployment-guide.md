@@ -12,8 +12,8 @@ source_paths:
   - master@stock-core/uv.lock
   - master@stock-core/src/stock_trading/config.py
   - master@stock-core/src/stock_trading/runtime/catalog.py
-  - master@deploy.sh
-  - master@stock-core/install-scheduler.sh
+  - master@deploy/deploy.sh
+  - master@deploy/install-release.sh
   - master@docker-compose.yml
 ---
 
@@ -43,17 +43,17 @@ Linux 使用 `.venv/bin/python` 和 `.venv/bin/stock`。依赖事实源为 `stoc
 - 根 `*.env` 只放本机环境；账号、密码、Token、股东账号、Cookie 与签名不得写入文档、数据库、日志或版本库。
 - 本地与服务器的数据和状态互相隔离；模型通过 ZIP 导出和导入交付。
 
-服务器 Compose 在宿主运行根读取 `.env`。至少配置 `CONSOLE_PASSWORD_HASH`、独立且至少 32 字符的 `STOCK_CORE_TOKEN` 和三个 `STOCK_*_IMAGE` 镜像地址；本地推送不会修改服务器环境文件。控制台凭据与券商凭据分开，禁止直接复制密码值到验收输出。
+服务器 Compose 在宿主运行根读取 `.env`。至少配置 `CONSOLE_PASSWORD_HASH` 与独立、至少 32 字符的 `STOCK_CORE_TOKEN`；部署脚本更新所选服务的镜像变量。控制台凭据与券商凭据分开，禁止直接复制密码值到验收输出。
 
 ## 3. 标准服务器发布
 
-本机需要 Docker Linux 容器环境、Maven、JDK 17、Node 22.22.3、npm、Python 3.12.0 和 uv。根 `.env` 配置 `ALIYUN_ACR_REGISTRY`（仓库域名）、`ALIYUN_ACR_NAMESPACE`、`ALIYUN_ACR_USERNAME` 和 `ALIYUN_ACR_PASSWORD`，密码不得进入版本库或日志。
+本机需要 Maven、JDK 17、Node 22.22.3、npm、Python、uv 和 Python 的 Paramiko，**不需要本机 Docker**。根 `.env` 配置 `SERVER_IP`、`SERVER_USER`、`SERVER_PASS`，SSH 主机密钥须事先核验并写入本机 `known_hosts`；密码不得进入命令行、版本库或日志。
 
-服务器首次需单独放置 `docker-compose.yml`、`stock-core/scheduler.sh` 和 `stock-core/install-scheduler.sh`。在服务器根 `.env` 中将 `STOCK_CORE_IMAGE`、`STOCK_SERVER_IMAGE`、`STOCK_WEB_IMAGE` 分别设置为相应 ACR 仓库的 `latest` 标签，并为安装 Cron 的用户配置私有仓库 Docker 登录。确认认证和镜像地址可用后，从服务器运行 `bash stock-core/install-scheduler.sh` 安装调度；安装后立即启用每 5 分钟镜像检查。不要将本地 `.env` 复制到服务器覆盖运行凭据。
+服务器需要 Docker Compose、flock、crontab 和对应模块的本地基础镜像；不需要 Git、Maven、Node 或应用镜像仓库。Core 镜像安装锁定依赖和系统库时可能需要网络。Windows 可双击根目录的 `deploy.cmd` 部署全部模块；也可用 `bash deploy/deploy.sh stock-web` 指定单个模块。首次发布使用 `all`。脚本从 `master` 当前提交快照构建，未提交的改动不会进入制品，部署脚本自身须先提交。
 
-Windows 可双击项目根目录的 `deploy.cmd` 构建并推送全部镜像；也可用 `bash deploy.sh stock-web` 指定单个模块。脚本从本地 `master` 当前提交快照构建，未提交的工作区改动不进入镜像；部署脚本自身须先提交。镜像包含版本标签和 `latest` 标签，推送成功不等于服务器更新成功。
+本地生成 JAR、dist、wheel 后通过 SSH 上传；服务器构建并重启所选服务，发布 Core 时更新 Cron。切换前保留一份 `.env` 和 Compose 到 `.deploy-previous/`；失败时直接报错，需要时先人工恢复并检查，避免重试覆盖备份。发布不备份 SQLite，日常备份须另行安排。成功后只清理本流程产生且不再使用的旧镜像，保留切换前及容器使用中的镜像。
 
-服务器 Cron 每 5 分钟逐个拉取并更新对应服务；镜像或服务配置变化时可能重建，Web 更新不会连带重启 Core。Core 更新不自动避开交易窗口或正在执行的任务；三个模块分别推送时可能短暂混用不同版本。拉取或更新失败记录到 `data/logs/stock-trading.log`，不自动回滚或清理旧镜像，SQLite 备份须单独安排。Compose 和 Cron 文件的后续变更需单独同步。
+发布不会暂停既有 Cron，不应在交易窗口内未经评估重启 Core。
 
 ## 4. 数据与模型首次就绪
 
@@ -67,14 +67,13 @@ Windows 可双击项目根目录的 `deploy.cmd` 构建并推送全部镜像；�
 
 | 上海时间 | 固定入口 | 意义 |
 |---|---|---|
-| 每 5 分钟 | 镜像更新检查 | 拉取并更新发生变化的服务 |
 | 工作日 09:30 | `stock trade-sell` | 当前日卖出入口 |
 | 工作日 14:00 | `stock trade-buy` | 当前日逐排名筛选买入 |
 | 工作日 16:10 | `stock after-close` | 串行采集、派生、准备、排名 |
 | 工作日 20:20 | `stock order-review` | 同步券商事实、结算并复盘 |
 | 周日 03:00 | `stock system-clean` | 过期数据清理 |
 
-Cron 配置位于 `stock-core/scheduler.sh`，安装后的调度脚本调用 Python 容器。服务器 CLI 负责提交固定目录任务；还须查看最终任务状态。节假日和业务日期由核心处理，不由 Cron 是否被触发来证明成交。
+Cron 配置位于 `deploy/scheduler.sh`，安装后的调度脚本调用 Python 容器。服务器 CLI 负责提交固定目录任务；还须查看最终任务状态。节假日和业务日期由核心处理，不由 Cron 是否被触发来证明成交。
 
 以上是当前 L1/L2 默认时序。L3 研究具有不同卖出窗口，不应仅更换激活模型就宣称现有默认 Cron 已完整匹配它。
 

@@ -12,15 +12,15 @@ source_paths:
   - master@stock-core/pyproject.toml
   - master@stock-core/src/stock_trading/runtime/server.py
   - master@stock-core/src/stock_trading/runtime/jobs.py
-  - master@stock-core/scheduler.sh
-  - master@stock-core/install-scheduler.sh
+  - master@deploy/scheduler.sh
+  - master@deploy/install-release.sh
 ---
 
 # 运行架构与组件边界
 
 ## 线上三个容器
 
-本地从 `master` 提交快照构建制品与 Docker 镜像并推送阿里云镜像仓库；服务器 Cron 每 5 分钟拉取镜像并通过 `docker-compose.yml` 更新对应服务；镜像或服务配置变化时可能重建容器。服务器不依赖 Git、Maven 或 Node。旧的“两容器 Web 旁挂宿主机独立 Python Wheel”不能继续作为默认安装架构。
+本地从 `master` 提交快照构建 JAR、前端 dist 和 Python wheel，通过 SSH 上传制品，由服务器使用本地基础镜像构建应用镜像并通过 `docker-compose.yml` 部署三个服务；不依赖本机 Docker、服务器 Git 或应用镜像仓库。旧的“两容器 Web 旁挂宿主机独立 Python Wheel”不能继续作为默认安装架构。
 
 | 服务 | 容器内入口 | 数据与网络边界 |
 |---|---|---|
@@ -58,11 +58,10 @@ Web 登录使用 Session，写请求校验 CSRF；登录还检查同源来源。
 
 ## 调度边界
 
-`stock-core/scheduler.sh` 内的 Cron 配置使用 `CRON_TZ=Asia/Shanghai`，由操作系统调用安装后的调度脚本：
+`deploy/scheduler.sh` 内的 Cron 配置使用 `CRON_TZ=Asia/Shanghai`，由操作系统调用安装后的调度脚本：
 
 | 北京时间 | 工作日任务 | 作用 |
 |---|---|---|
-| 每 5 分钟 | 镜像检查 | 镜像变化时重建对应服务，不自动避开交易窗口 |
 | 09:30 | `stock trade-sell` | 当前交易日上午卖出入口 |
 | 14:00 | `stock trade-buy` | 当前交易日下午买入入口 |
 | 16:10 | `stock after-close` | 依次采集、派生、准备和排名 |
