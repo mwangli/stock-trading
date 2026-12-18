@@ -1,4 +1,4 @@
-# AI_GENERATE_START-----
+# AI_GENERATE_START---1 -----
 
 from __future__ import annotations
 
@@ -48,7 +48,7 @@ def inspect_package(path: Path) -> dict[str, Any]:
         if len(manifests) != 1 or archive.getinfo(manifests[0]).file_size > 2 * 1024 * 1024:
             raise ValueError("模型包必须包含唯一交付清单")
         manifest = json.loads(archive.read(manifests[0]))
-        if not isinstance(manifest, dict) or manifest.get("version") != "model-deployment-v2":
+        if not isinstance(manifest, dict) or manifest.get("version") not in {"model-deployment-v2", "model-deployment-v3"}:
             raise ValueError("不支持的模型包格式")
         spec = resolve_model_spec(manifest.get("modelId", ""))
         model_prefix = f"models/trained/{spec.model_id}/"
@@ -140,6 +140,7 @@ def export_package(config: AppConfig) -> dict[str, Any]:
 def import_package(config: AppConfig, package_id: str) -> dict[str, Any]:
     from stock_trading.research.artifacts import validate_model_artifacts
     from stock_trading.research.config import expected_qlib_contract, resolve_model_spec, strategy_contract_hash
+    from stock_trading.state.deployment import model_runtime_dependencies
     from stock_trading.state.store import StateStore
 
     if not re.fullmatch(r"[0-9a-f]{64}", package_id):
@@ -155,15 +156,24 @@ def import_package(config: AppConfig, package_id: str) -> dict[str, Any]:
             or manifest.get("strategyContractHash") != strategy_contract_hash(spec)
             or manifest.get("qlibContract") != expected_qlib_contract(spec)):
         raise ValueError("模型包与线上特征或交易合同不兼容")
-    for name, expected in manifest.get("dependencies", {}).items():
+    core_root = Path(__file__).resolve().parents[3]
+    if manifest["version"] == "model-deployment-v3":
+        if set(manifest["dependencies"]) != set(model_runtime_dependencies(spec)):
+            raise ValueError("模型包运行依赖清单不完整或不匹配")
+        source_paths = {"pyproject.toml"} | {
+            path.relative_to(core_root).as_posix()
+            for path in (core_root / "src/stock_trading").rglob("*.py")
+        }
+        if set(manifest["sourceFiles"]) != source_paths:
+            raise ValueError("模型源码清单不完整或不匹配")
+    for name, expected in manifest["dependencies"].items():
         try:
             actual = version("xgboost-cpu" if name == "xgboost" else name)
         except PackageNotFoundError:
             actual = "MISSING"
-        if actual != expected:
+        if actual != expected or (manifest["version"] == "model-deployment-v3" and actual == "MISSING"):
             raise ValueError(f"模型运行依赖版本不匹配：{name}")
-    core_root = Path(__file__).resolve().parents[3]
-    for name, expected in manifest.get("sourceFiles", {}).items():
+    for name, expected in manifest["sourceFiles"].items():
         relative = _safe_name(name)
         if name != "pyproject.toml" and not name.startswith("src/stock_trading/"):
             raise ValueError("模型源码清单无效")
@@ -216,4 +226,4 @@ def import_package(config: AppConfig, package_id: str) -> dict[str, Any]:
             "modelArtifactHash": manifest["modelArtifactHash"], "packageId": package_id,
             "status": status}
 
-# AI_GENERATE_END-----
+# AI_GENERATE_END---1 -----

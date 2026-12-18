@@ -1,4 +1,4 @@
-# AI_GENERATE_START------------------------- --------------
+# AI_GENERATE_START---1 ------------------------- --------------
 
 from __future__ import annotations
 
@@ -1111,7 +1111,7 @@ def system_clean(
 
 
 def main() -> None:
-    os.environ["STOCK_CORE_MODE"] = "local"
+    os.environ.setdefault("STOCK_CORE_MODE", "local")
     if not sys.argv[1:] or any(value in {"--help", "-h", "--show-completion", "--install-completion"} for value in sys.argv[1:]):
         app()
         return
@@ -1124,4 +1124,4 @@ def main() -> None:
         raise SystemExit(1) from None
 
 
-# AI_GENERATE_END------------------------- --------------
+# AI_GENERATE_END---1 ------------------------- --------------

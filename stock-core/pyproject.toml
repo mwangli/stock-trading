@@ -14,12 +14,12 @@ dependencies = [
     "pyarrow>=18,<24",
     "gym==0.26.2",
     "lightgbm>=4.5,<5",
-    "xgboost-cpu>=2.1,<4",
     "pyqlib==0.9.7",
     "typer>=0.16,<1",
 ]
 
 [project.optional-dependencies]
+local = ["xgboost-cpu>=2.1,<4"]
 research = ["torch>=2.6,<3"]
 test = [
     "pytest>=8,<9",
@@ -31,6 +31,12 @@ test = [
 stock = "stock_trading.commands:main"
 stock-core-task = "stock_trading.runtime.cli:main"
 stock-core-serve = "stock_trading.runtime.server:main"
+
+[dependency-groups]
+local = ["xgboost-cpu>=2.1,<4"]
+
+[tool.uv]
+default-groups = ["local"]
 
 [tool.uv.sources]
 torch = { index = "pytorch-cpu" }

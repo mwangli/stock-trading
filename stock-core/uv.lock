@@ -2731,10 +2731,12 @@ dependencies = [
     { name = "pyarrow" },
     { name = "pyqlib" },
     { name = "typer" },
-    { name = "xgboost-cpu" },
 ]
 
 [package.optional-dependencies]
+local = [
+    { name = "xgboost-cpu" },
+]
 research = [
     { name = "torch", version = "2.15.0", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "sys_platform == 'darwin'" },
     { name = "torch", version = "2.15.0+cpu", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "sys_platform != 'darwin'" },
@@ -2743,6 +2745,11 @@ test = [
     { name = "pytest" },
     { name = "pytest-cov" },
     { name = "pytest-mock" },
+]
+
+[package.dev-dependencies]
+local = [
+    { name = "xgboost-cpu" },
 ]
 
 [package.metadata]
@@ -2759,9 +2766,12 @@ requires-dist = [
     { name = "pytest-mock", marker = "extra == 'test'", specifier = ">=3,<4" },
     { name = "torch", marker = "extra == 'research'", specifier = ">=2.6,<3", index = "https://download.pytorch.org/whl/cpu" },
     { name = "typer", specifier = ">=0.16,<1" },
-    { name = "xgboost-cpu", specifier = ">=2.1,<4" },
+    { name = "xgboost-cpu", marker = "extra == 'local'", specifier = ">=2.1,<4" },
 ]
-provides-extras = ["research", "test"]
+provides-extras = ["local", "research", "test"]
+
+[package.metadata.requires-dev]
+local = [{ name = "xgboost-cpu", specifier = ">=2.1,<4" }]
 
 [[package]]
 name = "sympy"

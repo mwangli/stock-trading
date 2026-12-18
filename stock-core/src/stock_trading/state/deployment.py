@@ -1,4 +1,4 @@
-# AI_GENERATE_START---2 -----
+# AI_GENERATE_START---3 -----
 
 from __future__ import annotations
 
@@ -11,6 +11,7 @@ from pathlib import Path
 from stock_trading.config import AppConfig, TRADING_TIME_CONTRACT
 from stock_trading.research.artifacts import validate_model_artifacts
 from stock_trading.research.config import (
+    ModelSpec,
     expected_qlib_contract,
     resolve_model_spec,
     strategy_contract_hash,
@@ -39,6 +40,15 @@ def _write_json(path: Path, value: object) -> None:
     path.write_text(json.dumps(
         value, ensure_ascii=False, sort_keys=True, indent=2, allow_nan=False,
     ) + "\n", encoding="utf-8")
+
+
+def model_runtime_dependencies(spec: ModelSpec) -> tuple[str, ...]:
+    names = ("numpy", "pandas", "pyarrow", "pyqlib", "lightgbm", "scikit-learn")
+    if spec.algorithm in {"XGBoost", "Ensemble"}:
+        return (*names, "xgboost")
+    if spec.algorithm not in {"LightGBM", "LogisticRegression"}:
+        raise ValueError(f"不支持的模型算法：{spec.algorithm}")
+    return names
 
 
 def build_deployment_package(config: AppConfig, destination: Path) -> dict[str, object]:
@@ -74,15 +84,15 @@ def build_deployment_package(config: AppConfig, destination: Path) -> dict[str, 
     source_files = [_PROJECT_ROOT / "pyproject.toml"] + sorted((_PROJECT_ROOT / "src/stock_trading").rglob("*.py"))
     sources = {path.relative_to(_PROJECT_ROOT).as_posix(): _digest(path) for path in source_files}
     dependencies: dict[str, str] = {}
-    for name in ("numpy", "pandas", "pyarrow", "pyqlib", "lightgbm", "xgboost", "scikit-learn"):
+    for name in model_runtime_dependencies(spec):
         try:
             dependencies[name] = version("xgboost-cpu" if name == "xgboost" else name)
-        except PackageNotFoundError:
-            dependencies[name] = "MISSING"
+        except PackageNotFoundError as error:
+            raise ValueError(f"缺少模型运行依赖：{name}") from error
     file_hashes = {path.relative_to(destination).as_posix(): _digest(path)
                    for path in sorted(destination.rglob("*")) if path.is_file()}
     manifest = {
-        "version": "model-deployment-v2",
+        "version": "model-deployment-v3",
         "modelId": spec.model_id,
         "datasetId": spec.dataset_id,
         "modelArtifactHash": model_hash,
@@ -98,4 +108,4 @@ def build_deployment_package(config: AppConfig, destination: Path) -> dict[str, 
     _write_json(target_model / "deployment_manifest.json", manifest)
     return {"manifest": manifest}
 
-# AI_GENERATE_END---2 -----
+# AI_GENERATE_END---3 -----

@@ -14,4 +14,4 @@ ARG PYPI_INDEX_URL=https://pypi.org/simple
 ARG PYPI_FILES_URL=https://files.pythonhosted.org
 RUN pip install --no-cache-dir --index-url "$PYPI_INDEX_URL" uv \
     && sed -i "s|https://pypi.org/simple|$PYPI_INDEX_URL|g; s|https://files.pythonhosted.org|$PYPI_FILES_URL|g" uv.lock \
-    && UV_DEFAULT_INDEX="$PYPI_INDEX_URL" uv sync --no-cache --frozen --no-dev --no-install-project
+    && UV_DEFAULT_INDEX="$PYPI_INDEX_URL" uv sync --no-cache --frozen --no-default-groups --no-dev --no-install-project
