@@ -1,4 +1,4 @@
-# AI_GENERATE_START-------- ----------
+# AI_GENERATE_START--------- ----------
 
 from __future__ import annotations
 
@@ -644,18 +644,4 @@ def _is_auth_failure(message: str) -> bool:
     )
 
 
-def _is_permission_allowed_evidence(message: str) -> bool:
-    normalized = message.replace(" ", "")
-    return any(
-        keyword in normalized
-        for keyword in (
-            "委托价格",
-            "价格超出",
-            "价格超过",
-            "价格高于",
-            "涨停价",
-            "涨跌停",
-        )
-    )
-
-# AI_GENERATE_END-------- ----------
+# AI_GENERATE_END--------- ----------

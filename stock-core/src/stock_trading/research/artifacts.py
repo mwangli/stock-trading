@@ -1,4 +1,4 @@
-# AI_GENERATE_START----------- -----------------------------
+# AI_GENERATE_START------------ -----------------------------
 
 from __future__ import annotations
 
@@ -109,16 +109,6 @@ def load_valid_prediction_artifact(
         and frame["stable_rank"].tolist() == list(range(1, len(frame) + 1))
     )
     return frame if valid else None
-
-
-def prediction_artifact_valid(
-    model_dir: Path, prediction_date: date,
-) -> bool:
-    """保留布尔校验入口；需要内容的调用方直接使用加载函数。"""
-    return (
-        load_valid_prediction_artifact(model_dir, prediction_date)
-        is not None
-    )
 
 
 def _prediction_model_artifacts_valid(directory: Path, spec: PredictionModelSpec) -> bool:
@@ -413,4 +403,4 @@ def _fingerprint_hash(payload: object) -> str:
     return hashlib.sha256(encoded).hexdigest()
 
 
-# AI_GENERATE_END----------- -----------------------------
+# AI_GENERATE_END------------ -----------------------------

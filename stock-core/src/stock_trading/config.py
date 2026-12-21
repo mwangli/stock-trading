@@ -1,4 +1,4 @@
-# AI_GENERATE_START------8----------- ---------------------------------------------------------
+# AI_GENERATE_START------9----------- ---------------------------------------------------------
 
 from __future__ import annotations
 
@@ -57,14 +57,6 @@ SELL_START = time(9, 30)
 SELL_END = time(11, 30)
 BUY_START = time(14, 0)
 BUY_END = time(15, 0)
-
-
-def execution_window_seconds(side: str) -> int:
-    """返回单个方向完整连续竞价时段的执行预算秒数。"""
-    if side not in {"BUY", "SELL"}:
-        raise ValueError("side must be BUY or SELL")
-    start, end = (BUY_START, BUY_END) if side == "BUY" else (SELL_START, SELL_END)
-    return ((end.hour - start.hour) * 60 + end.minute - start.minute) * 60
 
 
 @dataclass(frozen=True)
@@ -352,4 +344,4 @@ def _env_float(name: str, default: float) -> float:
         return float(value)
     except ValueError:
         raise ValueError(f"环境变量 {name} 必须是数字") from None
-# AI_GENERATE_END------8----------- ---------------------------------------------------------
+# AI_GENERATE_END------9----------- ---------------------------------------------------------
