@@ -1,4 +1,4 @@
-# AI_GENERATE_START----------
+# AI_GENERATE_START-----------
 
 from __future__ import annotations
 
@@ -85,7 +85,7 @@ def run_worker(store: JobStore, run_id: str) -> None:
                         from stock_trading.runtime.catalog import validate
                         from stock_trading.runtime.operations import execute
                         config = AppConfig.from_env(project_dir=store.home)
-                        parameters = validate(run["action"], run["parameters"], run["environment"])
+                        parameters = validate(run["action"], run["parameters"])
                         result = execute(config, run["action"], parameters)
                     status = "PARTIAL" if result.get("status") == "PARTIAL" else "SUCCEEDED"
                     store.finish(run_id, status, result, None)
@@ -108,7 +108,6 @@ def run_worker(store: JobStore, run_id: str) -> None:
 def main() -> None:
     parser = argparse.ArgumentParser(description="研究与线上运行共用的结构化任务入口")
     parser.add_argument("--home", type=Path)
-    parser.add_argument("--environment", choices=("local", "server"), default=os.getenv("STOCK_CORE_MODE", "local"))
     parser.add_argument("verb", choices=("catalog", "research-snapshot", "research-file-metadata", "research-preview", "research-index-status", "research-index-directory", "research-index-build", "submit", "list", "get", "logs", "worker", "by-request"))
     parser.add_argument("--run-id")
     parser.add_argument("--request-id")
@@ -116,18 +115,13 @@ def main() -> None:
     if args.home is not None:
         os.environ["STOCK_TRADING_HOME"] = str(args.home.resolve())
     home = load_project_environment()
-    os.environ["STOCK_CORE_MODE"] = args.environment
     try:
         if args.verb == "catalog":
-            result = catalog(args.environment)
+            result = catalog()
         elif args.verb == "research-snapshot":
-            if args.environment != "local":
-                raise ValueError("研究快照仅限本地研究环境")
             from stock_trading.runtime.research_snapshot import snapshot
             result = snapshot(AppConfig.from_env(project_dir=home))
         elif args.verb.startswith("research-index-"):
-            if args.environment != "local":
-                raise ValueError("文件索引仅限本地研究环境")
             from stock_trading.runtime.parquet_inventory import build_parquet_index, indexed_parquet_directory, parquet_index_status
             if args.verb == "research-index-status":
                 result = parquet_index_status(home)
@@ -139,8 +133,6 @@ def main() -> None:
                     raise ValueError("文件请求过大")
                 result = indexed_parquet_directory(home, json.loads(content))
         elif args.verb in {"research-file-metadata", "research-preview"}:
-            if args.environment != "local":
-                raise ValueError("文件扫描与预览仅限本地研究环境")
             from stock_trading.runtime.parquet_inventory import inspect_parquet, preview_parquet
             content = sys.stdin.read(1_048_577)
             if len(content.encode("utf-8")) > 1_048_576:
@@ -162,8 +154,8 @@ def main() -> None:
                 if not isinstance(request, dict):
                     raise ValueError("任务请求必须是对象")
                 request["source"] = "CLI"
-                request["requestedBy"] = "local" if args.environment == "local" else "scheduler"
-                result = store.submit(request, args.environment)
+                request["requestedBy"] = "cli"
+                result = store.submit(request)
             elif args.verb == "list":
                 try:
                     store.recover()
@@ -183,4 +175,4 @@ def main() -> None:
 if __name__ == "__main__":
     main()
 
-# AI_GENERATE_END----------
+# AI_GENERATE_END-----------

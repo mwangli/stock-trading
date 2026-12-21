@@ -59,7 +59,7 @@ function ParameterFields({ definition, disabled }: { definition: CommandDefiniti
   });
 }
 
-export default function CommandWorkspace({ transport, local = false }: { transport: CommandTransport; local?: boolean }) {
+export default function CommandWorkspace({ transport }: { transport: CommandTransport }) {
   const [form] = Form.useForm<Record<string, ParameterValue>>();
   const [catalog, setCatalog] = useState<CommandCatalog | null>(null);
   const [action, setAction] = useState<string>();
@@ -244,12 +244,12 @@ export default function CommandWorkspace({ transport, local = false }: { transpo
 
   return (
     <div className="command-workspace">
-      <Alert type="info" showIcon title={local ? '本地研究环境' : '线上业务操作'} description={local ? '只调用本地研究与数据能力，不执行真实交易。交付包需另行上传到线上控制台。' : '只执行已登记的业务命令，不接受 Shell。任务完成、券商委托终态与交易收益闭环是不同状态。'} />
+      <Alert type="info" showIcon title="当前连接环境的业务操作" description="命令作用于当前连接环境，只执行已登记的业务命令，不接受 Shell。交易结果由券商事实决定；任务完成、券商委托终态与交易收益闭环是不同状态。" />
       {error && <Alert type="error" showIcon title="操作未完成" description={error} />}
       {pending && <Alert type="warning" showIcon title="上一次提交结果尚未确认" description={<Space orientation="vertical"><span>请求标识：{pending.requestId}。不会自动重试；重新查询使用相同标识提交，仍属于同一次请求，若原请求未被接受则可能开始执行。</span>{transport.byRequestId && <Button loading={submitting} onClick={() => void findPending()}>仅查询原请求</Button>}<Button loading={submitting} onClick={() => void execute(pending)}>使用原标识重新提交</Button></Space>} />}
       <Tabs activeKey={activeTab} onChange={setActiveTab} items={[
         { key: 'commands', label: '业务命令', forceRender: true, children: (
-          <Card title="选择业务命令" loading={loading} extra={<Tag>{catalog?.environment ?? (local ? 'local' : 'server')}</Tag>}>
+          <Card title="选择业务命令" loading={loading}>
             {catalog?.commands.length ? <>
               <Form.Item label="业务动作">
                 <Select value={action} disabled={submitting || !!pending} onChange={setAction} options={catalog.commands.map((item) => ({ value: item.action, label: item.label }))} />

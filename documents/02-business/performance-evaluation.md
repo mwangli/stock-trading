@@ -64,7 +64,7 @@ source_paths:
 
 ## 当前线上模型复盘行为
 
-`stock model-evaluate` 汇总指定日期的已实现表现；服务器 `stock order-review` 按“同步券商事实 → 评价”执行。服务器上的 `stock` 在 `STOCK_CORE_MODE=server` 下提交固定任务，提交成功不等于该任务执行成功，需查看任务终态。
+`stock model-evaluate` 汇总指定日期的已实现表现；`stock order-review` 按“同步券商事实 → 评价”执行。结构化任务提交成功不等于执行成功，需查看任务终态。
 
 `ModelReviewService.review` 当前的事实边界是：
 
@@ -78,9 +78,9 @@ source_paths:
 
 ## 本地滚动研究与线上复盘分开
 
-`stock model-stability` 是本地模型研究入口，采用 24 个月训练、6 个月验证、6 个月测试、每 3 个月滚动的研究合同。它会生成独立的回测、样本量及稳定性分析；这些结果不能替代券商真实交易闭环，也不能与线上 `ModelReviewService` 的 `REVIEW/WARMUP` 混为同一状态机。
+`stock model-stability` 是模型研究入口，采用 24 个月训练、6 个月验证、6 个月测试、每 3 个月滚动的研究合同。它会生成独立的回测、样本量及稳定性分析；这些结果不能替代券商真实交易闭环，也不能与线上 `ModelReviewService` 的 `REVIEW/WARMUP` 混为同一状态机。
 
-服务器固定命令目录不开放训练和回测。研究发现的模型改进应在本地形成新制品后再选择交付，不由收益查询隐式启动训练或改写当前持仓来源合同。
+本地和服务器均可提交固定训练和回测命令；收益查询不会隐式启动训练或改写当前持仓来源合同。
 
 ## 展示与核对顺序
 

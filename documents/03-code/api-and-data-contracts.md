@@ -80,7 +80,7 @@ Java 普通 JSON 响应为 `ApiResponse<T>`：
 
 | 方法与路径 | 含义 |
 |---|---|
-| `GET /api/command/catalog` | Python server 目录及参数定义 |
+| `GET /api/command/catalog` | Python 统一命令目录及参数定义 |
 | `POST /api/command/submit` | 提交目录内的固定动作 |
 | `GET /api/commandRun/list?limit=50` | 最近任务，limit 介于 1 与 200 |
 | `GET /api/commandRun/byRequestId/{requestId}` | 按原请求幂等键查任务 |
@@ -96,17 +96,17 @@ Java 普通 JSON 响应为 `ApiResponse<T>`：
 | `action` | 必填固定动作名，Java 格式为 `[a-z][a-z0-9-]{0,63}`，Python 继续校验目录 |
 | `parameters` | 必填对象，只允许该动作目录中定义的参数 |
 
-Java 由当前会话补充 `source=WEB` 和 `requestedBy`，再以独立 Bearer Token 转发。Python 按 server 目录校验，不开放 local 的训练、回测、完整研究和本地文件扫描。
+Java 由当前会话补充 `source=WEB` 和 `requestedBy`，再以独立 Bearer Token 转发。Python 按统一目录校验，训练、回测和完整研究均为固定命令；不开放任意文件扫描。
 
 返回任务包含 `runId/requestId/action/parameters/environment/source/requestedBy/businessDate/status/createdAt/startedAt/finishedAt/result/error`。任务列表返回 `{runs:[...]}`，列表中的 `result` 置空，完整结果到详情读取。`businessDate` 按上海时区在登记时确定，不能用前端浏览器本地日期覆盖。
 
 `status` 为 `PENDING`、`RUNNING`、`SUCCEEDED`、`PARTIAL`、`FAILED`、`INTERRUPTED`。HTTP 202 只表示任务已被接受；`SUCCEEDED` 只表示动作完成，不等于真实订单成交。
 
-同一 `requestId` 对应不同动作、参数或环境时拒绝；有其他活动任务时返回冲突。提交超时或网络错误属于结果不确定，应先按原 ID 查询，不自动生成新 ID 重复执行。任务 `requestId` 与每次报价的 `clientOrderId` 是不同层次的幂等键。
+同一 `requestId` 对应不同动作或参数时拒绝；有其他活动任务时返回冲突。提交超时或网络错误属于结果不确定，应先按原 ID 查询，不自动生成新 ID 重复执行。任务 `requestId` 与每次报价的 `clientOrderId` 是不同层次的幂等键。
 
 ### 模型包
 
-上传后返回 `packageId/modelId/modelArtifactHash`，仅表示包已被验证并存储，**没有激活模型**。随后提交 `model-import`，参数为该 `packageId`，由 Python 校验源码、依赖、文件哈希及模型合同并切换激活记录。成功结果带 `requiresFreshRanking=true`，必须再生成当前模型排名。
+上传后返回 `packageId/modelId/modelArtifactHash`，仅表示包已被验证并存储，**没有激活模型**。随后提交 `model-import`，参数为该 `packageId`，由 Python 校验模型包并登记模型版本；激活另行提交 `model-activate`，激活后需生成当前模型排名。
 
 包不包含行情、Qlib 准备数据、本地 SQLite、券商凭据或任意文件；服务器自行维护行情及推理数据。512 MiB 限制同时覆盖接收与解压后大小，不能只检查浏览器文件体积。
 
@@ -117,7 +117,7 @@ Java 由当前会话补充 `source=WEB` 和 `requestedBy`，再以独立 Bearer 
 | 方法与路径 | 对应能力 |
 |---|---|
 | `GET /health` | `{status: UP}`，不校验 Token |
-| `GET /internal/command/catalog` | server 固定命令目录 |
+| `GET /internal/command/catalog` | 统一固定命令目录 |
 | `POST /internal/command/submit` | 接受 JSON 任务，返回 202 |
 | `GET /internal/commandRun/list` | 最近任务 |
 | `GET /internal/commandRun/byRequestId/{requestId}` | 按幂等键查询 |
@@ -129,7 +129,7 @@ Python 内网成功结果直接返回 JSON，不套 Java `ApiResponse`；Java �
 
 ## 本地研究进程入口
 
-本地研究可通过 `stock` 或 `stock-core-task --environment local` 调用 Python 核心。研究快照、文件索引和预览属于 local 进程入口，不能当作服务器 HTTP 接口；普通浏览器不能直接调用本机 Python。
+各环境均可通过 `stock` 或 `stock-core-task` 调用 Python 核心。研究快照、文件索引和预览属于进程入口，不是 HTTP 接口；普通浏览器不能直接调用本机 Python。
 
 ## 可选 Agent 接口
 

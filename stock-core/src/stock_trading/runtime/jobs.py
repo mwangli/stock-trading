@@ -1,4 +1,4 @@
-# AI_GENERATE_START-------
+# AI_GENERATE_START--------
 
 from __future__ import annotations
 
@@ -191,18 +191,18 @@ class JobStore:
                     error = '执行进程已中断；交易任务需先核对券商事实，不自动重放'
                     WHERE status = 'RUNNING' OR (status = 'PENDING' AND created_at < ?)""", (now(), cutoff))
 
-    def submit(self, request: dict[str, Any], environment: str) -> dict[str, Any]:
+    def submit(self, request: dict[str, Any]) -> dict[str, Any]:
         if not isinstance(request, dict):
             raise ValueError("请求必须是对象")
         request_id = str(UUID(str(request.get("requestId", ""))))
         action = request.get("action")
         if not isinstance(action, str):
             raise ValueError("缺少命令 action")
-        parameters = validate(action, request.get("parameters", {}), environment)
+        parameters = validate(action, request.get("parameters", {}))
         with execution_lock(self.home / "data/state/command-admission.lock"):
             existing = self.by_request(request_id)
             if existing:
-                if existing["action"] != action or existing["parameters"] != parameters or existing["environment"] != environment:
+                if existing["action"] != action or existing["parameters"] != parameters:
                     raise BusyError("同一 requestId 不得用于不同任务")
                 return existing
             try:
@@ -216,11 +216,11 @@ class JobStore:
                 connection.execute("""INSERT INTO command_run
                     (run_id, request_id, action, parameters_json, environment, source, requested_by,
                      business_date, status, created_at) VALUES(?,?,?,?,?,?,?,?,'PENDING',?)""",
-                    (run_id, request_id, action, json.dumps(parameters, ensure_ascii=False), environment,
+                    (run_id, request_id, action, json.dumps(parameters, ensure_ascii=False), "unified",
                      str(request.get("source", "CLI"))[:32], str(request.get("requestedBy", "local"))[:128],
                      datetime.now(ZoneInfo("Asia/Shanghai")).date().isoformat(), now()))
             command = [sys.executable, "-P", "-m", "stock_trading.runtime.cli", "--home", str(self.home),
-                       "--environment", environment, "worker", "--run-id", run_id]
+                       "worker", "--run-id", run_id]
             console_output = None if os.getenv("STOCK_CORE_CONSOLE_LOG") == "1" else subprocess.DEVNULL
             options: dict[str, Any] = {"stdin": subprocess.DEVNULL, "stdout": console_output,
                                        "stderr": subprocess.DEVNULL, "close_fds": True, "cwd": self.home}
@@ -266,4 +266,4 @@ class JobStore:
                 break
         return {"lines": redact(list(lines))}
 
-# AI_GENERATE_END-------
+# AI_GENERATE_END--------

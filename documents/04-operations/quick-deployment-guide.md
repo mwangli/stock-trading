@@ -27,12 +27,11 @@ source_paths:
 
 ```powershell
 uv python install 3.12.0
-uv venv --python 3.12.0 .venv
-uv pip install --python .venv/Scripts/python.exe -e './stock-core[local]'
-.venv/Scripts/stock.exe --help
+uv sync --project stock-core --frozen
+stock-core/.venv/Scripts/stock.exe --help
 ```
 
-Linux 使用 `.venv/bin/python` 和 `.venv/bin/stock`。依赖事实源为 `stock-core/pyproject.toml`，生产 Python 镜像按 `stock-core/uv.lock` 安装基础依赖，不包含 `local` extra 的 XGBoost；XGBoost 和包含它的集成模型需要另行构建含该依赖的镜像，不能在默认服务器镜像运行。发布前应确认线上激活模型类型。
+Linux 使用 `stock-core/.venv/bin/stock`。依赖事实源为 `stock-core/pyproject.toml`；本地与生产镜像均按 `stock-core/uv.lock` 安装包含 XGBoost 和 CPU 版 PyTorch 的基础依赖。发布前应确认线上激活模型类型及资源需求。
 
 本地通过 Python CLI 运行研究；先核对运行根和数据范围，再明确研究合同与切分。训练、回测会消耗资源，不能作为安装或发布健康检查。
 

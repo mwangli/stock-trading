@@ -1,4 +1,4 @@
-# AI_GENERATE_START--
+# AI_GENERATE_START---
 
 from __future__ import annotations
 
@@ -17,7 +17,7 @@ from stock_trading.runtime.catalog import catalog
 def submit_legacy(arguments: list[str]) -> None:
     parser = argparse.ArgumentParser(description="提交线上固定业务任务，不直接执行交易")
     commands = parser.add_subparsers(dest="action", required=True)
-    for command in catalog("server")["commands"]:
+    for command in catalog()["commands"]:
         item = commands.add_parser(command["action"], help=command["label"])
         for field in command["parameters"]:
             flag = "--package-id" if field["name"] == "packageId" else "--" + field["name"]
@@ -52,4 +52,4 @@ if __name__ == "__main__":
         submit_legacy(sys.argv[1:])
 
 
-# AI_GENERATE_END--
+# AI_GENERATE_END---

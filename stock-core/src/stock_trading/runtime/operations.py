@@ -1,10 +1,9 @@
-# AI_GENERATE_START---------
+# AI_GENERATE_START----------
 
 from __future__ import annotations
 
 from datetime import date
 import logging
-import os
 from pathlib import Path
 from typing import Any
 
@@ -15,9 +14,9 @@ LOGGER = logging.getLogger(__name__)
 
 
 def execute(config: AppConfig, action: str, parameters: dict[str, Any]) -> dict[str, Any]:
-    from stock_trading.commands import _parse_collect_date_expression, _parse_date_expression
+    from stock_trading.commands import _parse_collect_date_expression
     from stock_trading.market.domain import shanghai_today
-    from stock_trading.research.config import all_model_specs, dataset_specs, resolve_model_spec
+    from stock_trading.research.config import all_model_specs, resolve_model_spec
 
     today = shanghai_today()
     selected = resolve_model_spec(parameters.get("model") or config.active_model_id)
@@ -32,20 +31,18 @@ def execute(config: AppConfig, action: str, parameters: dict[str, Any]) -> dict[
         start, end = _parse_collect_date_expression(value, today)
         return derive_workflow(config, start, end, level=parameters.get("level", 1))
     if action == "model-prepare":
-        from stock_trading.research.workflows import default_training_range, prepare_workflow
+        from stock_trading.research.workflows import prepare_workflow
         if value:
             start, end = _parse_collect_date_expression(value, today)
-        elif os.getenv("STOCK_CORE_MODE") == "server":
+        else:
             from stock_trading.research.model import create_research_model
             from stock_trading.market.domain import latest_completed_trade_date, shanghai_now
             context = create_research_model(config, selected).date_range()
             if context is None:
-                raise ValueError("缺少服务器推理数据，请先采集行情并显式指定日期范围准备数据")
+                raise ValueError("缺少推理数据，请先采集行情并显式指定日期范围准备数据")
             start, end = context[0], latest_completed_trade_date(shanghai_now())
-        else:
-            start, end = default_training_range(config)
-        specs = (selected,) if parameters.get("model") or os.getenv("STOCK_CORE_MODE") == "server" else dataset_specs()
-        return {"items": [prepare_workflow(config, spec, start, end, force=force) for spec in specs]}
+        return {"items": [prepare_workflow(config, selected, start, end, force=force)],
+                "startDate": start.isoformat(), "endDate": end.isoformat()}
     if action == "model-verify-rank":
         from dataclasses import replace
         from stock_trading.research.workflows import verify_rank_workflow
@@ -121,7 +118,7 @@ def execute(config: AppConfig, action: str, parameters: dict[str, Any]) -> dict[
             return trading_workflow(config, selected, today, "BUY" if action == "trade-buy" else "SELL")
         if action == "broker-check":
             return sync_permission_workflow(config)
-        start, end = _parse_date_expression(value, today, today)
+        start, end = _parse_collect_date_expression(value, today)
         return sync_order_workflow(config, start, end)
     if action == "model-evaluate":
         from stock_trading.research.workflows import review_workflow
@@ -274,4 +271,4 @@ def _activate_local_model(config: AppConfig, model_id: str, model_version_id: in
         "releaseRoot": runtime_root,
     }
 
-# AI_GENERATE_END---------
+# AI_GENERATE_END----------

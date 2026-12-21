@@ -17,7 +17,6 @@ export interface CommandDefinition {
 }
 
 export interface CommandCatalog {
-  environment: string;
   commands: CommandDefinition[];
 }
 

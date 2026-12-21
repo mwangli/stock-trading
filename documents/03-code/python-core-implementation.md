@@ -40,29 +40,29 @@ stock-core/src/stock_trading/
 
 | 入口 | 实现 | 责任 |
 |---|---|---|
-| `stock` | `commands:main` | 命令行参数与业务入口；server 模式提交固定任务 |
-| `stock-core-task` | `runtime.cli:main` | JSON 任务接口，以及 local 研究快照、扫描和预览 |
-| `stock-core-serve` | `runtime.server:main` | 内网 HTTP 适配；只提供 server 目录命令 |
+| `stock` | `commands:main` | 直接执行命令行参数与业务入口 |
+| `stock-core-task` | `runtime.cli:main` | JSON 任务接口，以及研究快照、扫描和预览 |
+| `stock-core-serve` | `runtime.server:main` | 内网 HTTP 适配；提供统一固定命令目录 |
 
 公开 CLI、结构化任务与 HTTP 适配最终复用核心领域实现，但参数界面不一定相同。例如桌面的 `model-research` 接收 `name/model/date/split/capital/collect/force`；本地 `stock model-research` 使用配置、查询、比较等命令行选项，不能把桌面参数直接写成同名 CLI flags。
 
 ## 固定命令目录
 
-`runtime/catalog.py` 按环境定义命令与允许参数，`validate()` 拒绝目录外动作、额外字段及无效参数。Java 不维护另一套业务命令定义，客户端先读取实际目录。
+`runtime/catalog.py` 统一定义命令与允许参数，`validate()` 拒绝目录外动作、额外字段及无效参数。Java 不维护另一套业务命令定义，客户端先读取实际目录。
 
-| 环境 | 主要动作 |
+| 类型 | 主要动作 |
 |---|---|
-| local 与 server 共用 | `data-collect`、`data-generate`、`model-prepare`、`model-rank` |
-| local 研究 | `model-train`、`model-backtests`、`model-stability`、`model-research-list`、`model-research`、`model-export` |
-| server 运行 | `trade-buy`、`trade-sell`、`broker-check`、`broker-sync`、`model-evaluate`、`after-close`、`order-review`、`system-clean`、`model-import` |
+| 数据与排名 | `data-collect`、`data-generate`、`model-prepare`、`model-rank` |
+| 研究与交付 | `model-train`、`model-backtests`、`model-stability`、`model-research-list`、`model-research`、`model-export`、`model-import` |
+| 交易与运行 | `trade-buy`、`trade-sell`、`broker-check`、`broker-sync`、`model-evaluate`、`after-close`、`order-review`、`system-clean` |
 
-结构化 local `model-research` 依次执行可选采集、派生、准备、训练和回测。`date` 必须显式提供开始与结束日期；`split` 默认 `70:15:15`，三段为正整数且合计 100；默认研究本金 10000。训练按交易日时间顺序切分，并按标签跨度剔除分段边界样本，避免未来标签跨段污染。
+结构化 `model-research` 依次执行可选采集、派生、准备、训练和回测。`date` 必须显式提供开始与结束日期；`split` 默认 `70:15:15`，三段为正整数且合计 100；默认研究本金 10000。训练按交易日时间顺序切分，并按标签跨度剔除分段边界样本，避免未来标签跨段污染。
 
 `runtime.operations` 的研究回测固定传入零费率、零假设滑点。服务器收盘流程不训练：`after-close` 依次更新数据、准备推理上下文并排名；`order-review` 同步券商事实后再评价。
 
 ## 任务与幂等层
 
-`JobStore` 将任务写入 `data/state/trading.db` 的 `command_run`。`requestId` 是 UUID 幂等键；同一 ID 只能对应同一动作、参数与环境，重试返回已登记任务。`runId` 用于详情和日志查询。
+`JobStore` 将任务写入 `data/state/trading.db` 的 `command_run`。`requestId` 是 UUID 幂等键；同一 ID 只能对应同一动作和参数，重试返回已登记任务。`runId` 用于详情和日志查询。
 
 worker 以受限 Python 模块启动并持有执行锁，任务状态为 `PENDING`、`RUNNING`、`SUCCEEDED`、`PARTIAL`、`FAILED` 或 `INTERRUPTED`。恢复识别中断交易任务后不自动重放，应先查询券商事实。任务日志输出经过脱敏；任务成功也必须与订单 `SUBMITTED/REJECTED/UNKNOWN` 等业务状态分开理解。
 

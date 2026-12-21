@@ -39,15 +39,15 @@ source_paths:
 
 ```text
 BaoStock → raw Parquet → derived 数据 → Qlib / 特征与标签
-         → 本地训练、毛收益回测与导出模型包
-         → 服务器导入模型、增量数据与完整排名
+         → 训练、毛收益回测与模型交付
+         → 当前环境的增量数据与完整排名
          → 确定性卖出 / 买入 → 券商委托与成交事实
          → FIFO 匹配已成交数量 → 已实现收益 → 复盘与重训请求
 ```
 
 - `data-collect`、`data-generate`、`model-prepare` 分别负责原始采集、派生和模型样本准备，不能跳过中间层后假定研究数据完整。
-- 本地负责训练、回测、比较研究和导出选定模型；服务器固定命令目录不开放训练或回测。
-- 线上 `stock` 命令提交给 Python 执行器。收到任务并不表示任务完成，更不表示券商已经成交。
+- 本地与服务器均可执行训练、回测、比较研究、模型交付和交易；各自数据与状态相互隔离。
+- `stock` 直接执行命令，结构化入口提交任务；收到任务并不表示任务完成，更不表示券商已经成交。
 - Cron 只负责按时调用入口；任务执行、串行化和状态恢复在 Python 中完成。
 
 ## 当前 T+1 合同
@@ -65,7 +65,7 @@ BaoStock → raw Parquet → derived 数据 → Qlib / 特征与标签
 | `data/market/raw/` | 采集得到的原始行情事实 |
 | `data/market/derived/` | 可复用派生数据 |
 | `data/models/prepared/` | 模型使用的 Qlib 数据与合同 |
-| `data/models/trained/` | 本地训练制品、指标与研究证据 |
+| `data/models/trained/` | 当前环境训练制品、指标与研究证据 |
 | `data/models/backtests/` | 历史毛收益回测制品 |
 | `data/packages/`、`data/releases/` | 已上传模型包和导入后的版本化内容 |
 | `data/state/trading.db` | 模型、任务、排名、订单、成交匹配和评估等业务状态 |

@@ -42,7 +42,7 @@ Web 登录使用 Session，写请求校验 CSRF；登录还检查同源来源。
 | `stock-core-task` | 目录查询、任务提交/查询/日志，以及本地研究文件读取的结构化进程入口 |
 | `stock-core-serve` | 服务器固定业务命令内网 HTTP 适配器 |
 
-服务器设置 `STOCK_CORE_MODE=server` 时，`stock` 将任务提交到执行器；本地研究则通过同一个核心的 local 能力运行。HTTP 与 Web 不提供任意 Shell 接口，命令和参数以 `runtime/catalog.py` 为准。
+`stock` 直接执行命令；`stock-core-task` 和 HTTP 提交结构化任务并查询终态。本地和服务器使用相同的命令能力，各自的数据与配置隔离。HTTP 与 Web 不提供任意 Shell 接口，命令和参数以 `runtime/catalog.py` 为准。
 
 一次提交包含稳定的 `requestId`、固定 `action` 和结构化 `parameters`。提交后得到 `runId`，随后读取任务详情与脱敏日志。超时或通信不确定时先按原 `requestId` 查询，不能立即生成新请求重放交易。
 
@@ -74,7 +74,7 @@ Web 登录使用 Session，写请求校验 CSRF；登录还检查同源来源。
 
 本地通过 Python CLI 或结构化进程入口运行研究。研究需要明确授权并核对 Python 环境、运行根、数据范围和结果；普通浏览器不能直接执行本机 Python。
 
-本地导出选定模型 ZIP 包，服务器 Web 上传后由固定 `model-import` 命令校验并激活；这不是远程训练。模型包不包含行情、Qlib 准备数据或本地 `trading.db`；本地与服务器数据和状态隔离，服务器自行准备推理数据。
+模型 ZIP 包可跨环境上传并通过 `model-import` 导入，激活使用 `model-activate`。模型包不包含行情、Qlib 准备数据或 SQLite；本地与服务器数据和状态隔离，各环境自行准备推理数据。
 
 ## 目录、发布与失败边界
 

@@ -28,12 +28,11 @@ source_paths:
 
 ```powershell
 uv python install 3.12.0
-uv venv --python 3.12.0 .venv
-uv pip install --python .venv/Scripts/python.exe -e './stock-core[local]'
-.venv/Scripts/stock.exe --help
+uv sync --project stock-core --frozen
+stock-core/.venv/Scripts/stock.exe --help
 ```
 
-Linux 将解释器、命令路径换为 `.venv/bin/python`、`.venv/bin/stock`。本地研究安装 `local` extra 以包含 XGBoost；只安装基础依赖不包含该模型库。不要沿用仓库根 `-e .`：Python 包已经位于 `stock-core/`。
+Linux 将命令路径换为 `stock-core/.venv/bin/stock`。基础依赖同时包含 XGBoost 和 CPU 版 PyTorch；使用锁文件安装以与服务器一致。不要沿用仓库根 `-e .`：Python 包已经位于 `stock-core/`。
 
 `STOCK_TRADING_HOME` 显式指定运行根；未指定时 Windows 使用源码根目录，Linux 使用 `$HOME/stock-trading`。运行根保存 `data/` 和根 `*.env`；日志是 `data/logs/stock-trading.log`，不再是 `logs/run.log`。
 

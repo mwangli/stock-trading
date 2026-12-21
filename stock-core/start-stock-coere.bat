@@ -3,7 +3,6 @@ chcp 65001 >nul
 cd /d "%~dp0"
 set "PYTHONPATH=%CD%\src"
 set "STOCK_CORE_HOST=127.0.0.1"
-set "STOCK_CORE_MODE=local"
 set "STOCK_CORE_CONSOLE_LOG=1"
 set "PYTHONUTF8=1"
 set "PYTHONUNBUFFERED=1"

@@ -1,11 +1,10 @@
-# AI_GENERATE_START---1 ------------------------- --------------
+# AI_GENERATE_START---2 ------------------------- --------------
 
 from __future__ import annotations
 
 import calendar
 import json
 import logging
-import os
 import re
 import sys
 from collections.abc import Callable
@@ -20,7 +19,6 @@ from stock_trading.config import AppConfig, load_project_environment
 from stock_trading.research.config import (
     ModelSpec,
     all_model_specs,
-    dataset_specs,
     resolve_model_spec,
 )
 from stock_trading.utils.logging_utils import (
@@ -105,7 +103,7 @@ def order_command(
     from stock_trading.trading.workflows import sync_order_workflow
 
     today = shanghai_today()
-    start_date, end_date = _parse_date_expression(date_value, today, today)
+    start_date, end_date = _parse_collect_date_expression(date_value, today)
     _execute(
         "broker-sync",
         {"date": date_value},
@@ -161,32 +159,15 @@ def prepare_command(
     force: bool = False,
     model_id: str | None = None,
 ) -> None:
-    from stock_trading.research.workflows import (
-        default_training_range,
-        prepare_workflow,
-    )
+    from stock_trading.runtime.operations import execute
 
     def run(config: AppConfig) -> dict[str, object]:
-        if date_value is None:
-            start_date, end_date = default_training_range(config)
-        else:
-            latest = shanghai_today()
-            start_date, end_date = _parse_date_expression(date_value, latest, latest)
-        specs = dataset_specs()
+        parameters: dict[str, object] = {"force": force}
+        if date_value is not None:
+            parameters["date"] = date_value
         if model_id is not None:
-            selected = _resolve_model(model_id)
-            specs = tuple(
-                spec for spec in specs if spec.dataset_id == selected.dataset_id
-            )
-        items = [
-            prepare_workflow(config, spec, start_date, end_date, force=force)
-            for spec in specs
-        ]
-        return {
-            "items": items,
-            "startDate": start_date.isoformat(),
-            "endDate": end_date.isoformat(),
-        }
+            parameters["model"] = model_id
+        return execute(config, "model-prepare", parameters)
 
     _execute(
         "model-prepare",
@@ -197,17 +178,12 @@ def prepare_command(
 
 def generate_command(
     date_value: str | None = None,
-    level: int | None = None,
+    level: int = 1,
 ) -> None:
-    from stock_trading.research.workflows import default_training_range
     from stock_trading.market.workflows import derive_workflow
 
     def run(config: AppConfig) -> dict[str, object]:
-        latest = shanghai_today()
-        if date_value is None:
-            start, end = default_training_range(config)
-        else:
-            start, end = _parse_date_expression(date_value, latest, latest)
+        start, end = _parse_collect_date_expression(date_value, shanghai_today())
         return derive_workflow(config, start, end, level=level)
 
     _execute(
@@ -821,12 +797,12 @@ def data_collect(
 @app.command("data-generate")
 def data_generate(
     date_value: str | None = typer.Option(
-        None, "--date", help="生成日期或日期范围，默认训练历史范围。"
+        None, "--date", help="生成日期、日期范围或相对日期，默认当天。"
     ),
-    level: int | None = typer.Option(
-        None,
+    level: int = typer.Option(
+        1,
         "--level",
-        help="数据层级：1=日线，2=五分钟线，3=统一一分钟线；默认全部。",
+        help="数据层级：1=日线，2=五分钟线，3=统一一分钟线；默认日线。",
     ),
 ) -> None:
     """从原始数据生成派生数据。"""
@@ -836,11 +812,11 @@ def data_generate(
 @app.command("model-prepare")
 def model_prepare(
     date_value: str | None = typer.Option(
-        None, "--date", help="准备日期或日期范围，默认训练历史范围。"
+        None, "--date", help="准备日期、日期范围或相对日期，默认使用已有推理数据范围。"
     ),
     force: bool = typer.Option(False, "--force", help="强制准备。"),
     model_id: str | None = typer.Option(
-        None, "--model", help="只准备指定模型的数据集，默认全部。"
+        None, "--model", help="只准备指定模型的数据集，默认当前激活模型。"
     ),
 ) -> None:
     """准备模型所需的 Qlib 数据集。"""
@@ -1111,7 +1087,6 @@ def system_clean(
 
 
 def main() -> None:
-    os.environ.setdefault("STOCK_CORE_MODE", "local")
     if not sys.argv[1:] or any(value in {"--help", "-h", "--show-completion", "--install-completion"} for value in sys.argv[1:]):
         app()
         return
@@ -1124,4 +1099,4 @@ def main() -> None:
         raise SystemExit(1) from None
 
 
-# AI_GENERATE_END---1 ------------------------- --------------
+# AI_GENERATE_END---2 ------------------------- --------------

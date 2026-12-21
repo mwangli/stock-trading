@@ -1,4 +1,4 @@
-# AI_GENERATE_START-----
+# AI_GENERATE_START------
 
 from __future__ import annotations
 
@@ -15,7 +15,7 @@ _MODEL = _parameter("model", "模型 ID")
 _DATE = _parameter("date", "日期或日期范围")
 _FORCE = _parameter("force", "重新生成", "boolean", default=False)
 _LEVEL = _parameter("level", "数据层级", "integer", default=1, options=[1, 2, 3])
-_COMMON = [
+_COMMANDS = [
     {"action": "data-collect", "label": "增量采集", "parameters": [_DATE, _LEVEL]},
     {"action": "data-generate", "label": "更新派生数据", "parameters": [_DATE, _LEVEL]},
     {"action": "model-prepare", "label": "准备模型数据", "parameters": [_DATE, _MODEL, _FORCE]},
@@ -24,9 +24,7 @@ _COMMON = [
         _parameter("date", "验证日期", required=True), _parameter("model", "模型 ID", required=True),
         _parameter("modelVersionId", "模型版本 ID", "integer", required=True),
     ]},
-    {"action": "model-activate", "label": "激活本地模型", "parameters": [_MODEL, _parameter("modelVersionId", "模型版本 ID", "integer")]},
-]
-_SERVER = [
+    {"action": "model-activate", "label": "激活模型", "parameters": [_MODEL, _parameter("modelVersionId", "模型版本 ID", "integer")]},
     {"action": "trade-buy", "label": "执行当天买入", "parameters": []},
     {"action": "trade-sell", "label": "执行当天卖出", "parameters": []},
     {"action": "broker-check", "label": "检查券商权限", "parameters": []},
@@ -38,8 +36,6 @@ _SERVER = [
     {"action": "model-import", "label": "导入模型包（不激活）", "parameters": [
         _parameter("packageId", "已上传模型包 ID", required=True),
     ]},
-]
-_LOCAL = [
     {"action": "model-train", "label": "训练模型", "parameters": [_MODEL, _FORCE]},
     {"action": "model-backtests", "label": "模型毛收益回测", "parameters": [
         _MODEL, _FORCE, _parameter("capital", "研究本金", "integer", default=10000),
@@ -59,14 +55,12 @@ _LOCAL = [
 ]
 
 
-def catalog(environment: str) -> dict[str, Any]:
-    if environment not in {"local", "server"}:
-        raise ValueError("运行环境必须为 local 或 server")
-    return {"environment": environment, "commands": _COMMON + (_LOCAL if environment == "local" else _SERVER)}
+def catalog() -> dict[str, Any]:
+    return {"commands": _COMMANDS}
 
 
-def validate(action: str, parameters: Any, environment: str) -> dict[str, Any]:
-    command = next((item for item in catalog(environment)["commands"] if item["action"] == action), None)
+def validate(action: str, parameters: Any) -> dict[str, Any]:
+    command = next((item for item in _COMMANDS if item["action"] == action), None)
     if command is None:
         raise ValueError("当前环境不支持此命令")
     if not isinstance(parameters, dict):
@@ -105,15 +99,12 @@ def validate(action: str, parameters: Any, environment: str) -> dict[str, Any]:
         if name == "date":
             if action in {"model-rank", "model-verify-rank", "model-evaluate"}:
                 date.fromisoformat(value)
-            elif environment == "server":
-                parts = value.split(":")
-                if len(parts) > 2:
-                    raise ValueError("日期范围无效")
-                for part in parts:
-                    date.fromisoformat(part)
             elif not re.fullmatch(r"(?:\d{4}-\d{2}-\d{2})(?::\d{4}-\d{2}-\d{2})?|-[1-9][0-9]*[dmy]", value):
                 raise ValueError("日期表达式无效")
+            elif not value.startswith("-"):
+                for part in value.split(":"):
+                    date.fromisoformat(part)
         result[name] = value
     return result
 
-# AI_GENERATE_END-----
+# AI_GENERATE_END------

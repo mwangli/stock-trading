@@ -60,12 +60,12 @@ Compose 设置 `STOCK_TRADING_DATA_DIR=/runtime/data`，将宿主机 `${STOCK_DA
 
 `CommandController` 接收目录、任务查询和受认证的命令提交，`CoreCommandService` 只转发到配置的 Python 源地址，不提供任意 URL 或 Shell 参数。
 
-1. Web 读取 `/api/command/catalog`，以 Python server 目录展示可用命令和参数。
+1. Web 读取 `/api/command/catalog`，以 Python 统一目录展示可用命令和参数。
 2. 提交 `requestId`、`action`、`parameters`，Java 从当前 Session 取操作用户并加入来源 `WEB`。
 3. Java 使用独立 Bearer Token 调用 `/internal/command/submit`。
 4. Python 校验目录、登记任务并启动 worker；Web 再按 `runId` 查询状态和日志。
 
-模型包上传由 Java 以文件流转发给 Python，最大 512 MiB；上传只登记包，激活仍通过固定 `model-import` 命令执行。服务器不提供训练或回测任务。
+模型包上传由 Java 以文件流转发给 Python，最大 512 MiB；上传只登记包，随后通过固定 `model-import` 命令导入。服务器也提供固定训练和回测任务。
 
 调用超时时 Java 返回“结果尚不确定”，应按相同 `requestId` 查询或重试，不用新请求重复执行。接口 HTTP 成功和任务 `SUCCEEDED` 都不等于券商订单已经成交。
 
