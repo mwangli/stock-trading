@@ -123,9 +123,9 @@ stock-trading4/
 
 ## SSH 部署
 
-- 发布前须获得当前请求的明确授权；通过 `deploy/deploy.sh` 从本地 `master` 提交快照构建 JAR、前端 dist、Python wheel 和 Linux Docker 镜像，经 SSH 上传镜像文件后由服务器加载并切换所选服务，不依赖服务器 Git、Maven、Node 或镜像仓库。
-- 本地需要 Linux Docker 引擎、Maven、JDK 17、Node 22.22.3、uv 和安装了 Paramiko 的 Python；Windows 可使用 WSL 默认发行版中的 Docker。SSH 使用根 `.env` 的 `SERVER_IP`、`SERVER_USER`、`SERVER_PASS` 并校验已知主机密钥。服务器运行根为 `$HOME/stock-trading`，需要 Docker、Compose 和 Cron。
-- 首次发布使用 `all`，后续可选择单个模块；发布 Core 时更新 Cron，页面修改不要求重启交易容器。本地构建 Core 依赖和系统库时可能需要网络。
+- 发布前须获得当前请求的明确授权；通过 `deploy/deploy.sh` 从本地 `master` 提交快照构建 JAR、前端 dist 和 Python wheel，经 SSH 上传构建产物后由服务器构建镜像并切换所选服务，不依赖服务器 Git、Maven、Node 或应用镜像仓库。
+- 本地需要 Maven、JDK 17、Node 22.22.3、uv 和安装了 Paramiko 的 Python，无需本地 Docker。SSH 使用根 `.env` 的 `SERVER_IP`、`SERVER_USER`、`SERVER_PASS` 并校验已知主机密钥。服务器运行根为 `$HOME/stock-trading`，需要 Docker、Compose 和 Cron。
+- 首次发布使用 `all`，后续可选择单个模块；发布 Core 时更新 Cron，页面修改不要求重启交易容器。服务器复用 Core 依赖镜像，依赖镜像缺失时构建依赖和系统库可能需要网络。
 - 切换前保留一份 `.env` 和 Compose 配置到 `.deploy-previous/`；失败时直接报错，需要时人工恢复。SQLite 日常备份须单独安排，发布不复制或覆盖在线数据库。
 - 发布成功后仅清理本项目未使用的旧版本镜像，保留切换前镜像；不主动清理共享构建缓存，不使用全局 Docker 清理。部署后核对容器镜像、创建时间与健康状态；发布不会暂停既有 Cron。
 
