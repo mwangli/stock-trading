@@ -26,10 +26,11 @@ fi
 for module in "${modules[@]}"; do
   build_args=()
   if [ "$module" = stock-core ]; then
-    dependency_hash="$(cd "$stage/stock-core" && for file in Dockerfile.dependencies pyproject.toml uv.lock; do tr -d '\r' < "$file" | sha256sum | cut -d' ' -f1; done | sha256sum | cut -d' ' -f1)"
+    python_base_image="docker.m.daocloud.io/library/python@sha256:19a6235339a74eca01227b03629f63b6f5020abc21142436eced6ec3a9839a76"
+    dependency_hash="$(cd "$stage/stock-core" && { for file in Dockerfile.dependencies pyproject.toml uv.lock; do tr -d '\r' < "$file" | sha256sum | cut -d' ' -f1; done; printf '%s\n' "$python_base_image"; } | sha256sum | cut -d' ' -f1)"
     dependency_image="stock-trading/core-deps:$dependency_hash"
     if ! docker image inspect "$dependency_image" >/dev/null 2>&1; then
-      docker build --platform linux/amd64 --pull=false --build-arg PYPI_INDEX_URL=https://pypi.tuna.tsinghua.edu.cn/simple --build-arg PYPI_FILES_URL=https://pypi.tuna.tsinghua.edu.cn --tag "$dependency_image" --file "$stage/stock-core/Dockerfile.dependencies" "$stage"
+      docker build --platform linux/amd64 --pull=false --build-arg "PYTHON_BASE_IMAGE=$python_base_image" --build-arg PYPI_INDEX_URL=https://pypi.tuna.tsinghua.edu.cn/simple --build-arg PYPI_FILES_URL=https://pypi.tuna.tsinghua.edu.cn --tag "$dependency_image" --file "$stage/stock-core/Dockerfile.dependencies" "$stage"
     fi
     build_args+=(--build-arg "DEPENDENCY_IMAGE=$dependency_image")
   fi
