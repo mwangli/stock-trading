@@ -1,4 +1,4 @@
-# AI_GENERATE_START----- ----------------------------------
+# AI_GENERATE_START------ ----------------------------------
 
 from __future__ import annotations
 
@@ -101,6 +101,12 @@ class OrderExecutionOrchestrator:
         self._reconcile_orders(reason="EXECUTION_START")
         existing = self._matching_intents(prefix)
         elapsed_before_resume = self._elapsed_before_resume(existing)
+        if side == "BUY":
+            now = datetime.now(SHANGHAI_ZONE)
+            session_start = datetime.combine(business_date, start_time, tzinfo=SHANGHAI_ZONE)
+            elapsed_before_resume = min(
+                elapsed_before_resume, max(0.0, (now - session_start).total_seconds())
+            )
         remaining_window = self._remaining_window_seconds(business_date, side)
         deadline = started_at + max(
             0.0,
@@ -625,4 +631,4 @@ class OrderExecutionOrchestrator:
         }
 
 
-# AI_GENERATE_END----- ----------------------------------
+# AI_GENERATE_END------ ----------------------------------

@@ -1,4 +1,4 @@
-# AI_GENERATE_START-- -
+# AI_GENERATE_START-- --
 
 from __future__ import annotations
 
@@ -139,16 +139,22 @@ def trading_workflow(
     if side not in {"BUY", "SELL"}:
         raise ValueError("交易方向必须是 BUY 或 SELL")
     now = shanghai_now()
-    window = spec.strategy.buy_window if side == "BUY" else spec.strategy.sell_window
-    start_time, end_time = (time.fromisoformat(value) for value in window)
-    if now.date() != business_date or (
-        side == "BUY" and not start_time <= now.time() < end_time
-    ):
-        action = "买入" if side == "BUY" else "卖出"
-        raise ValueError(
-            f"{action}只能在 {start_time.strftime('%H:%M')}-"
-            f"{end_time.strftime('%H:%M')} 执行"
+    strategy = spec.strategy
+    if side == "BUY":
+        buy_windows = (("09:30", "11:30"), ("13:00", "15:00"))
+        window = next(
+            (values for values in buy_windows
+             if time.fromisoformat(values[0]) <= now.time() < time.fromisoformat(values[1])),
+            None,
         )
+        if now.date() != business_date or window is None:
+            raise ValueError("买入只能在当日 09:30-11:30 或 13:00-15:00 执行")
+        strategy = replace(strategy, buy_window=window)
+    elif now.date() != business_date:
+        raise ValueError("卖出只能处理当日交易")
+    start_time, end_time = (time.fromisoformat(value) for value in (
+        strategy.buy_window if side == "BUY" else strategy.sell_window
+    ))
     dates = trade_dates(business_date.year)
     if business_date not in dates:
         raise ValueError(f"不是交易日: {business_date}")
@@ -178,10 +184,10 @@ def trading_workflow(
     ).select_targets(business_date, side)
     executed: list[dict[str, object]] = []
     for target in selection["targets"]:
-        strategy = spec.strategy
+        target_strategy = strategy
         if side == "SELL":
-            strategy = replace(strategy, sell_window=tuple(target["sellWindow"]))
-        execution = OrderExecutionOrchestrator(config, store, broker, strategy)
+            target_strategy = replace(target_strategy, sell_window=tuple(target["sellWindow"]))
+        execution = OrderExecutionOrchestrator(config, store, broker, target_strategy)
         result = execution.execute_target(business_date, target)
         executed.append(result)
         push_execution_result(config, business_date, result)
@@ -207,4 +213,4 @@ def _build_broker(config: AppConfig) -> ZXBrokerClient:
 
 
 # AI_GENERATE_END----------------------------------------------- -------------------------------------
-# AI_GENERATE_END-- -
+# AI_GENERATE_END-- --
