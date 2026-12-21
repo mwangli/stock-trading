@@ -1,4 +1,5 @@
-# AI_GENERATE_START- ----
+# AI_GENERATE_START- -----
+
 from __future__ import annotations
 
 import hashlib
@@ -35,6 +36,7 @@ from stock_trading.config import AppConfig
 from stock_trading.market.domain import shanghai_now, trading_dates_between
 from stock_trading.market.models import DailyBar, MinuteBar, StockBasic
 from stock_trading.market.storage import ParquetMarketStore
+from stock_trading.market.tushare_provider import TushareMarketProvider
 import stock_trading.market.quality as quality
 from stock_trading.market.domain import to_broker_code
 from stock_trading.utils.logging_utils import log_context, set_log_context, should_log_progress
@@ -348,9 +350,9 @@ def market_provider(config: AppConfig, name: str) -> MarketDataProvider:
     raise ValueError(f"不支持的行情数据源：{name}")
 
 
-def l1_market_provider(config: AppConfig) -> MarketDataProvider:
-    """L1 与 L2 统一使用 BaoStock，L3 使用券商。"""
-    return market_provider(config, "baostock")
+def l1_market_provider(config: AppConfig) -> TushareMarketProvider:
+    """L1 日线使用 TuShare。"""
+    return TushareMarketProvider(config.state_db_path.parents[2], os.getenv("TUSHARE_TOKEN", ""))
 
 
 class BaoStockMarketProvider:
@@ -1255,4 +1257,4 @@ def _to_minute_bars(
         )
         for point in regular
     ]
-# AI_GENERATE_END- ----
+# AI_GENERATE_END- -----

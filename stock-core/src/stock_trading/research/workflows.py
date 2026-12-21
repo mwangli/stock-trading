@@ -1,4 +1,4 @@
-# AI_GENERATE_START-----6-- -------------
+# AI_GENERATE_START-----7-- -------------
 
 from __future__ import annotations
 
@@ -17,6 +17,7 @@ import numpy as np
 from stock_trading.config import AppConfig, MODEL_TRAIN_SPLIT, TRADING_TIME_CONTRACT
 from stock_trading.market.domain import (
     latest_completed_trade_date,
+    latest_trade_date,
     live_codes,
     normalize_instrument,
     research_codes,
@@ -241,6 +242,12 @@ def rank_workflow(
         raise ValueError(
             f"{spec.data_level} 排名只能在 {spec.strategy.rank_ready_time} 后生成"
         )
+    resolved_date = latest_trade_date(prediction_date)
+    if resolved_date != prediction_date:
+        LOGGER.warning(
+            "预测日期 %s 不是交易日，调整为最近交易日 %s", prediction_date, resolved_date
+        )
+        prediction_date = resolved_date
     execution_date = (
         prediction_date
         if spec.strategy.execution_date_offset == 0
@@ -1511,4 +1518,4 @@ def _assert_task_success(
     )
 
 
-# AI_GENERATE_END-----6-- -------------
+# AI_GENERATE_END-----7-- -------------
