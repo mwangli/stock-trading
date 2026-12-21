@@ -1,4 +1,4 @@
-# AI_GENERATE_START-
+# AI_GENERATE_START--
 
 from __future__ import annotations
 
@@ -11,80 +11,6 @@ from pathlib import Path
 import pandas as pd
 
 from stock_trading.state.database import SQLiteStateDatabase, SCHEMA, SCHEMA_MIGRATIONS, SCHEMA_VERSION
-
-
-RANKING_TRIGGER_BODY = """
-    UPDATE stock_info_meta SET model_id=NEW.model_id,
-        (ranking_date, execution_date)=(
-            SELECT prediction.prediction_date, prediction.execution_date
-            FROM model_version version JOIN prediction_rank prediction ON prediction.model_version_id=version.id
-            WHERE version.model_id=NEW.model_id AND version.artifact_hash=NEW.artifact_hash
-              AND prediction.ranking_contract_version='full-cross-sectional-rank-v1'
-              AND prediction.contract_version='full-cross-sectional-rank-v4'
-              AND prediction.execution_date IS NOT NULL AND prediction.execution_date<>''
-            ORDER BY prediction.prediction_date DESC, prediction.execution_date DESC LIMIT 1
-        ) WHERE singleton=1;
-    UPDATE stock_info SET (stable_rank, model_rank, score)=(
-        SELECT prediction.stable_rank, prediction.model_rank, prediction.score
-        FROM model_version version JOIN prediction_rank prediction ON prediction.model_version_id=version.id
-        JOIN stock_info_meta metadata ON metadata.singleton=1
-        WHERE version.model_id=NEW.model_id AND version.artifact_hash=NEW.artifact_hash
-          AND prediction.instrument=upper(replace(stock_info.code,'.',''))
-          AND prediction.prediction_date=metadata.ranking_date
-          AND prediction.execution_date=metadata.execution_date
-          AND prediction.ranking_contract_version='full-cross-sectional-rank-v1'
-          AND prediction.contract_version='full-cross-sectional-rank-v4'
-    );
-"""
-
-
-def install_model_triggers(connection: sqlite3.Connection) -> None:
-    for event in ("INSERT", "UPDATE"):
-        connection.execute(
-            f"CREATE TRIGGER IF NOT EXISTS stock_info_model_{event.lower()} "
-            f"AFTER {event} ON runtime_model BEGIN {RANKING_TRIGGER_BODY} END"
-        )
-
-
-def refresh_ranking(connection: sqlite3.Connection) -> None:
-    runtime_exists = connection.execute(
-        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='runtime_model'"
-    ).fetchone()
-    connection.execute("UPDATE stock_info SET stable_rank=NULL, model_rank=NULL, score=NULL")
-    if not runtime_exists:
-        connection.execute("UPDATE stock_info_meta SET model_id=NULL, ranking_date=NULL, execution_date=NULL")
-        return
-    active = connection.execute(
-        """SELECT runtime.model_id, version.id FROM runtime_model runtime
-           LEFT JOIN model_version version ON version.model_id=runtime.model_id
-                AND version.artifact_hash=runtime.artifact_hash
-           WHERE runtime.singleton=1"""
-    ).fetchone()
-    latest = None if not active or active[1] is None else connection.execute(
-        """SELECT prediction_date, execution_date FROM prediction_rank
-           WHERE model_version_id=? AND ranking_contract_version='full-cross-sectional-rank-v1'
-             AND contract_version='full-cross-sectional-rank-v4'
-             AND execution_date IS NOT NULL AND execution_date<>''
-           ORDER BY prediction_date DESC, execution_date DESC LIMIT 1""",
-        (active[1],),
-    ).fetchone()
-    connection.execute(
-        "UPDATE stock_info_meta SET model_id=?, ranking_date=?, execution_date=? WHERE singleton=1",
-        (active[0] if active else None, latest[0] if latest else None, latest[1] if latest else None),
-    )
-    if latest:
-        rows = connection.execute(
-            """SELECT stable_rank, model_rank, score, instrument FROM prediction_rank
-               WHERE model_version_id=? AND prediction_date=? AND execution_date=?
-                 AND ranking_contract_version='full-cross-sectional-rank-v1'
-                 AND contract_version='full-cross-sectional-rank-v4'""",
-            (active[1], latest[0], latest[1]),
-        ).fetchall()
-        connection.executemany(
-            "UPDATE stock_info SET stable_rank=?, model_rank=?, score=? WHERE code=?",
-            ((stable, model, score, instrument[:2].lower() + "." + instrument[2:])
-             for stable, model, score, instrument in rows),
-        )
 
 
 def refresh_stock_info(market_dir: Path, state_db_path: Path, *, initialize_only: bool = False) -> bool:
@@ -191,14 +117,6 @@ def refresh_stock_info(market_dir: Path, state_db_path: Path, *, initialize_only
                ON CONFLICT(singleton) DO UPDATE SET as_of_date=excluded.as_of_date,updated_at=excluded.updated_at""",
             (latest.date().isoformat(), datetime.now(timezone.utc).isoformat()),
         )
-        connection.execute(
-            """UPDATE stock_info SET (permission_status, permission_observed_at) =
-               (SELECT status, observed_at FROM broker_stock_permission
-                WHERE instrument=upper(replace(stock_info.code,'.','')))
-               WHERE EXISTS (SELECT 1 FROM broker_stock_permission
-                WHERE instrument=upper(replace(stock_info.code,'.','')))"""
-        )
-        refresh_ranking(connection)
     return True
 
-# AI_GENERATE_END-
+# AI_GENERATE_END--

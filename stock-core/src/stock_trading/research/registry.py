@@ -1,4 +1,4 @@
-# AI_GENERATE_START--2 -----
+# AI_GENERATE_START--3 -----
 
 from __future__ import annotations
 
@@ -160,6 +160,10 @@ def run_model_research(
 
         portfolio_request = request.get("portfolioBacktest")
         if isinstance(portfolio_request, dict):
+            if "rankWeights" in portfolio_request or "rank_weights" in portfolio_request:
+                raise ValueError("portfolioBacktest 不支持排名平滑权重")
+            if "ranking_column" in portfolio_request:
+                raise ValueError("portfolioBacktest 请使用 rankingColumn 指定排序字段")
             if model_dir is None:
                 raise ValueError("portfolioBacktest 必须提供 modelArtifactPath")
             qlib_dir_value = portfolio_request.get("qlibDir")
@@ -893,4 +897,4 @@ def _optional_text(value: object) -> str | None:
     return None if value is None else str(value)
 
 
-# AI_GENERATE_END--2 -----
+# AI_GENERATE_END--3 -----

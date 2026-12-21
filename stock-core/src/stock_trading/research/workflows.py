@@ -1,4 +1,4 @@
-# AI_GENERATE_START-----9-- -------------
+# AI_GENERATE_START-----10-- -------------
 
 from __future__ import annotations
 
@@ -48,6 +48,7 @@ from stock_trading.research.artifacts import (
     validate_model_artifacts,
 )
 from stock_trading.research.backtest import (
+    BACKTEST_ENGINE_CONTRACT_VERSION,
     backtest_artifact_valid,
     read_backtest_summary,
     run_portfolio_backtest,
@@ -702,6 +703,10 @@ def run_backtest_pipeline(
         order_fee=order_fee,
     )
     target = backtest_directory(config.backtest_dir, resolved_backtest_id)
+    if backtest_id and (target / "summary.json").is_file():
+        previous = read_backtest_summary(target)
+        if previous.get("engineContractVersion") != BACKTEST_ENGINE_CONTRACT_VERSION:
+            raise ValueError("指定的回测 ID 属于旧合同，请使用新的 backtest_id")
     reused = not force and backtest_artifact_valid(
         target,
         initial_cash=config.backtest_capital,
@@ -780,6 +785,8 @@ def run_portfolio_backtest_pipeline(
     order_fee: float | None = None,
 ) -> dict[str, object]:
     """对已有模型制品执行可复用的持仓数量对照回测。"""
+    if ranking_column != "model_rank":
+        raise ValueError("ranking_column 仅支持 model_rank")
     if not model_dir.is_dir() or not (model_dir / "model.pkl").is_file():
         raise ValueError(f"模型制品目录不存在或不完整：{model_dir}")
     if not (model_dir / "metrics.json").is_file() or not (
@@ -829,6 +836,10 @@ def run_portfolio_backtest_pipeline(
         order_fee=order_fee,
     )
     target = backtest_directory(config.backtest_dir, resolved_backtest_id)
+    if backtest_id and (target / "summary.json").is_file():
+        previous = read_backtest_summary(target)
+        if previous.get("engineContractVersion") != BACKTEST_ENGINE_CONTRACT_VERSION:
+            raise ValueError("指定的回测 ID 属于旧合同，请使用新的 backtest_id")
     effective_order_fee = (
         0.0 if order_fee is None else order_fee
     )
@@ -1352,6 +1363,7 @@ def build_backtest_id(
     contract = {
         "modelId": spec.model_id,
         "modelArtifactHash": artifact_hash,
+        "rankingColumn": "model_rank",
         "retainRankLimit": config.retain_rank_limit,
         "fallbackRetainRankLimit": fallback_retain_rank_limit,
         "rankGraceDays": rank_grace_days,
@@ -1364,6 +1376,7 @@ def build_backtest_id(
         "slippageBps": slippage_bps,
         "allowedPrefixes": config.trading_allowed_prefixes,
         "timeContract": TRADING_TIME_CONTRACT,
+        "engineContractVersion": BACKTEST_ENGINE_CONTRACT_VERSION,
     }
     digest = hashlib.sha256(
         json.dumps(contract, ensure_ascii=False, sort_keys=True).encode("utf-8")
@@ -1402,6 +1415,7 @@ def build_portfolio_backtest_id(
         "slippageBps": slippage_bps,
         "allowedPrefixes": config.trading_allowed_prefixes,
         "timeContract": TRADING_TIME_CONTRACT,
+        "engineContractVersion": BACKTEST_ENGINE_CONTRACT_VERSION,
     }
     digest = hashlib.sha256(
         json.dumps(contract, ensure_ascii=False, sort_keys=True).encode("utf-8")
@@ -1552,7 +1566,6 @@ def _existing_prediction_summary(
             {
                 "instrument": str(row.instrument),
                 "modelRank": int(row.model_rank),
-                "stableRank": int(row.stable_rank),
                 "score": float(row.score),
             }
             for row in frame.head(5).itertuples(index=False)
@@ -1575,4 +1588,4 @@ def _assert_task_success(
     )
 
 
-# AI_GENERATE_END-----9-- -------------
+# AI_GENERATE_END-----10-- -------------

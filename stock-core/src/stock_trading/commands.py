@@ -1,4 +1,4 @@
-# AI_GENERATE_START---2 ------------------------- --------------
+# AI_GENERATE_START---2 ------------------------- ---------------
 
 from __future__ import annotations
 
@@ -676,7 +676,7 @@ def _summarize_training(result: dict[str, object]) -> str:
 def _summarize_rank(result: dict[str, object]) -> str:
     prediction = dict(result["prediction"])
     candidates = ", ".join(
-        f"{item.get('stableRank')}:{item.get('instrument')}"
+        f"{item.get('modelRank')}:{item.get('instrument')}"
         for item in prediction.get("leadingRanks", [])
     ) or "无"
     return (
@@ -1099,4 +1099,4 @@ def main() -> None:
         raise SystemExit(1) from None
 
 
-# AI_GENERATE_END---2 ------------------------- --------------
+# AI_GENERATE_END---2 ------------------------- ---------------

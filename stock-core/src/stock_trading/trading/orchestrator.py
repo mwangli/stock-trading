@@ -1,4 +1,4 @@
-# AI_GENERATE_START---5---------- -----------------------------
+# AI_GENERATE_START---5---------- ------------------------------
 
 from __future__ import annotations
 
@@ -222,14 +222,12 @@ class LiveTradingOrchestrator:
         for candidate in candidates:
             instrument = normalize_instrument(candidate["instrument"])
             model_rank = int(candidate["model_rank"])
-            stable_rank = int(candidate["stable_rank"])
             score = float(candidate["score"])
             if instrument in sold_instruments:
                 rejected.append(
                     {
                         "instrument": instrument,
                         "modelRank": model_rank,
-                        "stableRank": stable_rank,
                         "executableRank": None,
                         "score": score,
                         "reason": "SOLD_SAME_DAY",
@@ -243,7 +241,6 @@ class LiveTradingOrchestrator:
                     {
                         "instrument": instrument,
                         "modelRank": model_rank,
-                        "stableRank": stable_rank,
                         "executableRank": None,
                         "score": score,
                         "reason": "PREFIX_NOT_ALLOWED",
@@ -255,7 +252,6 @@ class LiveTradingOrchestrator:
                     {
                         "instrument": instrument,
                         "modelRank": model_rank,
-                        "stableRank": stable_rank,
                         "executableRank": None,
                         "score": score,
                         "reason": "PERMISSION_DENIED",
@@ -274,7 +270,6 @@ class LiveTradingOrchestrator:
                     {
                         "instrument": instrument,
                         "modelRank": model_rank,
-                        "stableRank": stable_rank,
                         "executableRank": None,
                         "score": score,
                         "reason": "RECENT_LIMIT_DOWNS",
@@ -289,7 +284,6 @@ class LiveTradingOrchestrator:
                     {
                         "instrument": instrument,
                         "modelRank": model_rank,
-                        "stableRank": stable_rank,
                         "executableRank": None,
                         "score": score,
                         "reason": "LIMIT_UP_LOCKED",
@@ -303,7 +297,6 @@ class LiveTradingOrchestrator:
                     {
                         "instrument": instrument,
                         "modelRank": model_rank,
-                        "stableRank": stable_rank,
                         "executableRank": None,
                         "score": score,
                         "reason": "SUSPENDED",
@@ -315,7 +308,6 @@ class LiveTradingOrchestrator:
                     {
                         "instrument": instrument,
                         "modelRank": model_rank,
-                        "stableRank": stable_rank,
                         "executableRank": None,
                         "score": score,
                         "reason": "QUOTE_MISSING",
@@ -329,7 +321,6 @@ class LiveTradingOrchestrator:
                     {
                         "instrument": instrument,
                         "modelRank": model_rank,
-                        "stableRank": stable_rank,
                         "executableRank": None,
                         "score": score,
                         "reason": "PRICE_OUT_OF_RANGE",
@@ -346,7 +337,6 @@ class LiveTradingOrchestrator:
                     {
                         "instrument": instrument,
                         "modelRank": model_rank,
-                        "stableRank": stable_rank,
                         "executableRank": None,
                         "score": score,
                         "reason": (
@@ -417,7 +407,6 @@ class LiveTradingOrchestrator:
             "instrument": instrument,
             "side": "BUY",
             "modelRank": int(candidate["model_rank"]) if candidate else None,
-            "stableRank": int(candidate["stable_rank"]) if candidate else None,
             "executableRank": executable_rank,
             "modelScore": float(candidate["score"]) if candidate else None,
             "modelVersionId": int(candidate["model_version_id"]) if candidate else None,
@@ -440,4 +429,4 @@ class LiveTradingOrchestrator:
             "targets": [target] if target else [],
             "rejected": rejected,
         }
-# AI_GENERATE_END---5---------- -----------------------------
+# AI_GENERATE_END---5---------- ------------------------------

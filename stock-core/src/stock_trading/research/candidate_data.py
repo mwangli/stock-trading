@@ -1,4 +1,4 @@
-# AI_GENERATE_START-1
+# AI_GENERATE_START-2
 
 from __future__ import annotations
 
@@ -315,7 +315,7 @@ def load_candidate_data(
         dummy_path = Path(temporary) / "predictions.parquet"
         pd.DataFrame({
             "datetime": [pd.Timestamp(start)], "instrument": [next(iter(spans))],
-            "score": [0.0], "model_rank": [1], "stable_rank": [1],
+            "score": [0.0], "model_rank": [1],
         }).to_parquet(dummy_path, index=False)
         engine = PortfolioBacktester(
             store, calendar_path, dummy_path, config,
@@ -404,4 +404,4 @@ def load_candidate_data(
     )
     return CandidateData(features, observations, calendar, factors, quality)
 
-# AI_GENERATE_END-1
+# AI_GENERATE_END-2

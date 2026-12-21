@@ -1,4 +1,4 @@
-# AI_GENERATE_START---7------------------------------------------------------------
+# AI_GENERATE_START---8------------------------------------------------------------
 
 from __future__ import annotations
 
@@ -9,7 +9,6 @@ from stock_trading.config import AppConfig
 from stock_trading.market.storage import ParquetMarketStore
 from stock_trading.research.backtest import BacktestConfig, PortfolioBacktester
 from stock_trading.research.config import ModelSpec
-from stock_trading.research.ranking import DEFAULT_RANK_SMOOTHING_WEIGHTS
 
 
 class MultiSlotPortfolioBacktester(PortfolioBacktester):
@@ -26,7 +25,6 @@ class MultiSlotPortfolioBacktester(PortfolioBacktester):
         ranking_column: str,
         position_slots: int,
         max_position_fraction: float,
-        rank_weights: tuple[float, float, float] | None = None,
     ) -> None:
         super().__init__(
             market_store,
@@ -37,7 +35,6 @@ class MultiSlotPortfolioBacktester(PortfolioBacktester):
             ranking_column=ranking_column,
             position_slots=position_slots,
             max_position_fraction=max_position_fraction,
-            rank_weights=rank_weights,
         )
 
 
@@ -52,9 +49,6 @@ def run_optimized_portfolio_backtest(
     ranking_column: str,
     position_slots: int,
     max_position_fraction: float,
-    rank_weights: tuple[
-        float, float, float
-    ] = DEFAULT_RANK_SMOOTHING_WEIGHTS,
     slippage_bps: float = 0.0,
     order_fee: float = 0.0,
 ) -> dict[str, object]:
@@ -81,8 +75,7 @@ def run_optimized_portfolio_backtest(
         ranking_column=ranking_column,
         position_slots=position_slots,
         max_position_fraction=max_position_fraction,
-        rank_weights=rank_weights,
     ).run(artifact_dir)
 
 
-# AI_GENERATE_END---7------------------------------------------------------------
+# AI_GENERATE_END---8------------------------------------------------------------

@@ -200,7 +200,7 @@
       "code": "Stock Code",
       "name": "Stock Name",
       "market": "Market",
-      "stableRank": "Pre-execution Rank",
+      "modelRank": "Model Rank",
       "permissionScope": "Board",
       "permissionStatus": "Permission",
       "price": "Latest Close",

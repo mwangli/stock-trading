@@ -198,8 +198,24 @@ public class MarketRepository {
         try (Connection connection = DriverManager.getConnection(url)) {
             connection.setAutoCommit(false);
             Map<String, Object> metadata;
-            try (PreparedStatement statement = connection.prepareStatement(
-                    "SELECT as_of_date, model_id, ranking_date, execution_date FROM stock_info_meta WHERE singleton = 1")) {
+            String metadataSql = """
+                    SELECT info.as_of_date, runtime.model_id, version.id AS model_version_id,
+                           prediction.prediction_date AS ranking_date, prediction.execution_date
+                    FROM stock_info_meta info
+                    LEFT JOIN runtime_model runtime ON runtime.singleton = info.singleton
+                    LEFT JOIN model_version version
+                      ON version.model_id = runtime.model_id AND version.artifact_hash = runtime.artifact_hash
+                    LEFT JOIN prediction_rank prediction ON prediction.id = (
+                        SELECT id FROM prediction_rank
+                        WHERE model_version_id = version.id
+                          AND ranking_contract_version = 'full-cross-sectional-rank-v1'
+                          AND contract_version = 'full-cross-sectional-rank-v4'
+                          AND execution_date IS NOT NULL AND execution_date <> ''
+                        ORDER BY prediction_date DESC, execution_date DESC LIMIT 1
+                    )
+                    WHERE info.singleton = 1
+                    """;
+            try (PreparedStatement statement = connection.prepareStatement(metadataSql)) {
                 List<Map<String, Object>> metadataRows = rows(statement);
                 if (metadataRows.isEmpty() || metadataRows.get(0).get("as_of_date") == null
                         || metadataRows.get(0).get("as_of_date").toString().isBlank()) {
@@ -211,32 +227,50 @@ public class MarketRepository {
             result.put("modelId", metadata.get("model_id"));
             result.put("rankingDate", metadata.get("ranking_date"));
             result.put("executionDate", metadata.get("execution_date"));
+            String from = """
+                    FROM stock_info s
+                    LEFT JOIN broker_stock_permission permission
+                      ON permission.instrument = upper(replace(s.code, '.', ''))
+                    """;
+            String rankingJoin = """
+                    LEFT JOIN prediction_rank prediction
+                      ON prediction.model_version_id = ?
+                     AND prediction.prediction_date = ? AND prediction.execution_date = ?
+                     AND prediction.instrument = upper(replace(s.code, '.', ''))
+                     AND prediction.ranking_contract_version = 'full-cross-sectional-rank-v1'
+                     AND prediction.contract_version = 'full-cross-sectional-rank-v4'
+                    """;
             String filter = """
-                    FROM stock_info
-                    WHERE (? = '' OR code LIKE ? OR name LIKE ? OR replace(code, '.', '') LIKE ?)
-                      AND (? IS NULL OR price >= ?)
-                      AND (? IS NULL OR price <= ?)
-                      AND (? = '' OR permission_scope = ?)
-                      AND (? = '' OR permission_status = ?)
+                    WHERE (? = '' OR s.code LIKE ? OR s.name LIKE ? OR replace(s.code, '.', '') LIKE ?)
+                      AND (? IS NULL OR s.price >= ?)
+                      AND (? IS NULL OR s.price <= ?)
+                      AND (? = '' OR s.permission_scope = ?)
+                      AND (? = '' OR coalesce(permission.status, 'UNKNOWN') = ?)
                     """;
             String columns = """
-                    SELECT as_of_date, listed_date, code, name, market, market_category, update_time, price,
-                           change_amount, change_percent, volume, amount,
-                           CASE WHEN volume IS NULL THEN '-'
-                                WHEN abs(volume) >= 100000000 THEN printf('%.2f亿', volume / 100000000.0)
-                                WHEN abs(volume) >= 10000 THEN printf('%.2f万', volume / 10000.0)
-                                ELSE printf('%.0f', volume) END AS volume_display,
-                           CASE WHEN amount IS NULL THEN '-'
-                                WHEN abs(amount) >= 100000000 THEN printf('¥%.2f亿', amount / 100000000.0)
-                                WHEN abs(amount) >= 10000 THEN printf('¥%.2f万', amount / 10000.0)
-                                ELSE printf('¥%.2f', amount) END AS amount_display,
-                           turnover_rate, volume_ratio, NULL AS total_market_value, circulating_market_value,
-                           stable_rank, model_rank, permission_status, permission_scope, score
+                    SELECT s.as_of_date, s.listed_date, s.code, s.name, s.market, s.market_category,
+                           s.update_time, s.price, s.change_amount, s.change_percent, s.volume, s.amount,
+                           CASE WHEN s.volume IS NULL THEN '-'
+                                WHEN abs(s.volume) >= 100000000 THEN printf('%.2f亿', s.volume / 100000000.0)
+                                WHEN abs(s.volume) >= 10000 THEN printf('%.2f万', s.volume / 10000.0)
+                                ELSE printf('%.0f', s.volume) END AS volume_display,
+                           CASE WHEN s.amount IS NULL THEN '-'
+                                WHEN abs(s.amount) >= 100000000 THEN printf('¥%.2f亿', s.amount / 100000000.0)
+                                WHEN abs(s.amount) >= 10000 THEN printf('¥%.2f万', s.amount / 10000.0)
+                                ELSE printf('¥%.2f', s.amount) END AS amount_display,
+                           s.turnover_rate, s.volume_ratio, NULL AS total_market_value, s.circulating_market_value,
+                           prediction.model_rank,
+                           coalesce(permission.status, 'UNKNOWN') AS permission_status,
+                           s.permission_scope, prediction.score
                     """;
-            try (PreparedStatement count = connection.prepareStatement("SELECT count(*) AS total " + filter);
-                    PreparedStatement data = connection.prepareStatement(columns + filter + " ORDER BY code LIMIT ? OFFSET ?")) {
+            try (PreparedStatement count = connection.prepareStatement("SELECT count(*) AS total " + from + filter);
+                    PreparedStatement data = connection.prepareStatement(
+                            columns + from + rankingJoin + filter + " ORDER BY s.code LIMIT ? OFFSET ?")) {
+                data.setObject(1, metadata.get("model_version_id"));
+                data.setObject(2, metadata.get("ranking_date"));
+                data.setObject(3, metadata.get("execution_date"));
                 for (PreparedStatement statement : List.of(count, data)) {
-                    int index = 1;
+                    int index = statement == data ? 4 : 1;
                     statement.setString(index++, value);
                     statement.setString(index++, "%" + value + "%");
                     statement.setString(index++, "%" + value + "%");
@@ -250,8 +284,8 @@ public class MarketRepository {
                     statement.setString(index++, status);
                     statement.setString(index, status);
                 }
-                data.setInt(13, pageSize);
-                data.setLong(14, ((long) page - 1) * pageSize);
+                data.setInt(16, pageSize);
+                data.setLong(17, ((long) page - 1) * pageSize);
                 result.put("total", ((Number) rows(count).get(0).get("total")).longValue());
                 result.put("items", rows(data));
             }

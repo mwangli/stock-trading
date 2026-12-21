@@ -22,7 +22,6 @@ interface ActiveStockItem {
   amount?: number;
   amountDisplay?: string;
   updateTime?: string;
-  stableRank?: number;
   modelRank?: number;
   permissionStatus: string;
   permissionScope: string;
@@ -115,7 +114,6 @@ const StockInformation: React.FC = () => {
         amount: toNumber(item.amount),
         amountDisplay: toText(item.amount_display),
         updateTime: toText(item.update_time),
-        stableRank: toNumber(item.stable_rank),
         modelRank: toNumber(item.model_rank),
         permissionStatus: toText(item.permission_status) || 'UNKNOWN',
         permissionScope: toText(item.permission_scope) || 'UNKNOWN',
@@ -164,7 +162,7 @@ const StockInformation: React.FC = () => {
     { title: t('stockInformation.columns.code'), dataIndex: 'code', key: 'code', width: 132 },
     { title: t('stockInformation.columns.name'), dataIndex: 'name', key: 'name', width: 160, ellipsis: true },
     { title: t('stockInformation.columns.market'), dataIndex: 'market', key: 'market', width: 90 },
-    { title: t('stockInformation.columns.stableRank'), dataIndex: 'stableRank', key: 'stableRank', width: 120, align: 'right', render: (value?: number) => value ?? t('stockInformation.noRanking') },
+    { title: t('stockInformation.columns.modelRank'), dataIndex: 'modelRank', key: 'modelRank', width: 120, align: 'right', render: (value?: number) => value ?? t('stockInformation.noRanking') },
     { title: t('stockInformation.columns.permissionScope'), dataIndex: 'permissionScope', key: 'permissionScope', width: 120, render: (value: string) => permissionLabel('scope', value) },
     { title: t('stockInformation.columns.permissionStatus'), dataIndex: 'permissionStatus', key: 'permissionStatus', width: 120, render: (value: string) => permissionLabel('status', value) },
     { title: t('stockInformation.columns.price'), dataIndex: 'price', key: 'price', width: 120, align: 'right', render: formatPrice },
@@ -315,7 +313,7 @@ const StockInformation: React.FC = () => {
                   </span>
                 </div>
                 <dl className="stock-information-mobile-details">
-                  <div><dt>{t('stockInformation.columns.stableRank')}</dt><dd>{stock.stableRank ?? t('stockInformation.noRanking')}</dd></div>
+                  <div><dt>{t('stockInformation.columns.modelRank')}</dt><dd>{stock.modelRank ?? t('stockInformation.noRanking')}</dd></div>
                   <div><dt>{t('stockInformation.columns.permissionScope')}</dt><dd>{permissionLabel('scope', stock.permissionScope)}</dd></div>
                   <div><dt>{t('stockInformation.columns.permissionStatus')}</dt><dd>{permissionLabel('status', stock.permissionStatus)}</dd></div>
                   <div><dt>{t('stockInformation.columns.volume')}</dt><dd>{stock.volumeDisplay || formatQuantity(stock.volume)}</dd></div>

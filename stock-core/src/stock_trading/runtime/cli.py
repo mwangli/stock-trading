@@ -1,4 +1,4 @@
-# AI_GENERATE_START-----------
+# AI_GENERATE_START------------
 
 from __future__ import annotations
 
@@ -69,7 +69,7 @@ def run_worker(store: JobStore, run_id: str) -> None:
             with contextlib.closing(TimedRotatingFileHandler(
                 path, when="midnight", interval=1, backupCount=30, encoding="utf-8", delay=True
             )) as command_handler:
-                from stock_trading.utils.logging_utils import LogContextFilter, _ColorFormatter, configure_logging
+                from stock_trading.utils.logging_utils import LogContextFilter, _ColorFormatter, configure_logging, log_context
                 configure_logging(store.home)
                 output = _TaskOutput(command_handler, run_id)
                 handler = logging.StreamHandler(output)
@@ -81,7 +81,7 @@ def run_worker(store: JobStore, run_id: str) -> None:
                 try:
                     if output.console is not None:
                         output.write(f"Task started: {run['action']}\n")
-                    with contextlib.redirect_stdout(output), contextlib.redirect_stderr(output):
+                    with log_context(task=run["action"]), contextlib.redirect_stdout(output), contextlib.redirect_stderr(output):
                         from stock_trading.runtime.catalog import validate
                         from stock_trading.runtime.operations import execute
                         config = AppConfig.from_env(project_dir=store.home)
@@ -175,4 +175,4 @@ def main() -> None:
 if __name__ == "__main__":
     main()
 
-# AI_GENERATE_END-----------
+# AI_GENERATE_END------------

@@ -1,14 +1,18 @@
-# AI_GENERATE_START-------------------------- ----------------------------------------------
+# AI_GENERATE_START---------------------------- ----------------------------------------------
 
 from __future__ import annotations
 
 import json
 import logging
 import pickle
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass, replace
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
+from threading import Event, Thread
+from time import monotonic
 
 import numpy as np
 import pandas as pd
@@ -33,11 +37,7 @@ from stock_trading.research.dataset import (
     QlibBinaryStore,
 )
 from stock_trading.market.storage import ParquetMarketStore
-from stock_trading.research.ranking import (
-    DEFAULT_RANK_SMOOTHING_WEIGHTS,
-    rank_prediction_history,
-    stable_rank_scores,
-)
+from stock_trading.research.ranking import rank_prediction_history
 from stock_trading.utils.logging_utils import set_log_context
 
 LOGGER = logging.getLogger(__name__)
@@ -722,7 +722,7 @@ def _persist_training_artifacts(
         .nunique()
     )
     artifact_dir.mkdir(parents=True, exist_ok=True)
-    ranked_scored = rank_prediction_history(scored.reset_index())
+    ranked_scored = rank_prediction_history(scored.dropna(subset=["score"]).reset_index())
     ranked_scored.to_parquet(
         artifact_dir / "test_predictions.parquet", index=False
     )
@@ -767,6 +767,30 @@ def _persist_training_artifacts(
     return payload
 
 
+@contextmanager
+def _prediction_feature_progress(prediction_date: date) -> Iterator[None]:
+    stopped = Event()
+    started = monotonic()
+
+    def report() -> None:
+        while not stopped.wait(30):
+            LOGGER.info("预测特征仍在读取：日期=%s；已耗时=%.0f秒；具体进度未知", prediction_date, monotonic() - started)
+
+    LOGGER.info("开始读取预测特征：日期=%s", prediction_date)
+    thread = Thread(target=report, daemon=True)
+    thread.start()
+    try:
+        yield
+    except BaseException:
+        LOGGER.error("预测特征读取失败：日期=%s；耗时=%.1f秒", prediction_date, monotonic() - started)
+        raise
+    else:
+        LOGGER.info("预测特征读取完成：日期=%s；耗时=%.1f秒", prediction_date, monotonic() - started)
+    finally:
+        stopped.set()
+        thread.join()
+
+
 def predict_configured_model(
     spec: ModelSpec,
     qlib_dir: Path,
@@ -774,13 +798,17 @@ def predict_configured_model(
     prediction_date: date,
     eligible_instruments: set[str] | None = None,
 ) -> dict[str, object]:
+    LOGGER.info("开始核对预测模型与数据合同：模型=%s；日期=%s", spec.model_id, prediction_date)
     metrics, calendar = _prediction_context(spec, qlib_dir, model_dir, prediction_date)
-    features = _prediction_features(
-        spec, qlib_dir, prediction_date, metrics["segments"], calendar
-    )
+    with _prediction_feature_progress(prediction_date):
+        features = _prediction_features(
+            spec, qlib_dir, prediction_date, metrics["segments"], calendar
+        )
     if features.empty:
         raise ValueError(f"目标日期没有可用模型特征：{prediction_date}")
     universe_rows = len(features)
+    LOGGER.info("开始计算预测分数：日期=%s；特征行数=%d；候选数=%s", prediction_date, universe_rows,
+                len(eligible_instruments) if eligible_instruments is not None else "全部")
     scored = _prediction_scores(model_dir, features, eligible_instruments)
     if scored.empty:
         raise ValueError(f"目标日期没有可排名股票：{prediction_date}")
@@ -790,6 +818,7 @@ def predict_configured_model(
         missing = sorted({value.upper() for value in eligible_instruments} - ranked)
         if missing:
             LOGGER.warning("目标日期缺少预测分数：数量=%d", len(missing))
+    LOGGER.info("预测分数计算完成，开始保存排名：日期=%s；评分数=%d", prediction_date, len(scored))
     return {
         "modelId": spec.model_id,
         "missingInstruments": missing,
@@ -915,11 +944,6 @@ def _persist_prediction(
 ) -> dict[str, object]:
     ranking = scored.reset_index().sort_values(["datetime", "score", "instrument"], ascending=[True, False, True]).reset_index(drop=True)
     ranking["model_rank"] = range(1, len(ranking) + 1)
-    if spec.training_objective == "direction":
-        ranking["stable_rank_score"] = ranking["model_rank"] / len(ranking)
-        ranking["stable_rank"] = ranking["model_rank"]
-    else:
-        ranking = _stabilize_prediction_ranks(ranking, model_dir, prediction_date)
     ranking["label"] = float("nan")
     execution_date = (
         prediction_date
@@ -949,64 +973,11 @@ def _persist_prediction(
             {
                 "instrument": str(row.instrument),
                 "modelRank": int(row.model_rank),
-                "stableRank": int(row.stable_rank),
                 "score": float(row.score),
             }
             for row in ranking.head(5).itertuples(index=False)
         ],
     }
-
-
-def _stabilize_prediction_ranks(
-    ranking: pd.DataFrame,
-    model_dir: Path,
-    prediction_date: date,
-    rank_weights: tuple[float, float, float] = DEFAULT_RANK_SMOOTHING_WEIGHTS,
-) -> pd.DataFrame:
-    """仅使用当日及此前排名生成交易排序，生产默认保留原始排名。"""
-    current = ranking.set_index("instrument")["model_rank"] / max(len(ranking), 1)
-    historical: list[pd.Series] = []
-    prediction_dir = model_dir / "predictions"
-    if prediction_dir.is_dir():
-        paths = sorted(
-            path
-            for path in prediction_dir.glob("ranking-*.parquet")
-            if path.stem.removeprefix("ranking-") < prediction_date.isoformat()
-        )[-5:]
-        for path in paths:
-            try:
-                frame = pd.read_parquet(
-                    path,
-                    columns=[
-                        "instrument", "model_rank", "contract_version",
-                        "ranking_contract_version",
-                    ],
-                )
-            except (OSError, ValueError, KeyError):
-                continue
-            if (
-                frame.empty
-                or frame["instrument"].duplicated().any()
-                or not frame["contract_version"].eq(TRADING_TIME_CONTRACT).all()
-                or not frame["ranking_contract_version"].eq(RANKING_CONTRACT_VERSION).all()
-            ):
-                continue
-            ranks = pd.to_numeric(frame["model_rank"], errors="coerce")
-            historical.append(
-                pd.Series(
-                    ranks.to_numpy(dtype="float64") / max(len(frame), 1),
-                    index=frame["instrument"].astype(str),
-                )
-            )
-
-    stable_score = stable_rank_scores(current, historical, rank_weights)
-    ranking["stable_rank_score"] = ranking["instrument"].map(stable_score)
-    ranking = ranking.sort_values(
-        ["stable_rank_score", "score", "instrument"],
-        ascending=[True, False, True],
-    ).reset_index(drop=True)
-    ranking["stable_rank"] = range(1, len(ranking) + 1)
-    return ranking
 
 
 def _model_feature_names(model) -> list[str]:
@@ -1385,4 +1356,4 @@ def walk_forward_model_segments(
     return tuple(windows)
 
 
-# AI_GENERATE_END-------------------------- ----------------------------------------------
+# AI_GENERATE_END---------------------------- ----------------------------------------------

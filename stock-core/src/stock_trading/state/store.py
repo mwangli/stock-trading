@@ -1,4 +1,4 @@
-# AI_GENERATE_START----------------------- --------------------------------------------------------------------------------
+# AI_GENERATE_START----------------------- ----------------------------------------------------------------------------------
 
 from __future__ import annotations
 
@@ -384,9 +384,6 @@ class StateStore(SQLiteStateDatabase):
                 deleted[table] = connection.execute(
                     f"DELETE FROM {table} WHERE {condition}", (cutoff,)
                 ).rowcount
-            if deleted["prediction_rank"]:
-                from stock_trading.state.stock_info import refresh_ranking
-                refresh_ranking(connection)
 
         deleted_rows = sum(deleted.values())
         if deleted_rows:
@@ -441,8 +438,6 @@ class StateStore(SQLiteStateDatabase):
                     connection, model_dir, metrics, model_status
                 )
                 prediction_rows = self._upsert_predictions(connection, model_id, rankings)
-                from stock_trading.state.stock_info import refresh_ranking
-                refresh_ranking(connection)
             set_log_context(progress="-/-", target="模型制品")
             LOGGER.info("提交事务并记录成功状态")
             self._finish_run(business_key, "SUCCESS", None)
@@ -522,40 +517,6 @@ class StateStore(SQLiteStateDatabase):
                     for order in orders
                 ],
             )
-            fee_orders = [order for order in orders if order.fee is not None]
-            connection.executemany(
-                """
-                INSERT INTO broker_order_fee(
-                    trade_date, broker_order_id, base_fee, commission,
-                    stamp_tax, other_broker_fee, aggregate_total, total_fee,
-                    fee_source, updated_at
-                ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                ON CONFLICT(trade_date, broker_order_id) DO UPDATE SET
-                    base_fee = excluded.base_fee,
-                    commission = excluded.commission,
-                    stamp_tax = excluded.stamp_tax,
-                    other_broker_fee = excluded.other_broker_fee,
-                    aggregate_total = excluded.aggregate_total,
-                    total_fee = excluded.total_fee,
-                    fee_source = excluded.fee_source,
-                    updated_at = excluded.updated_at
-                """,
-                [
-                    (
-                        order.order_time.date().isoformat(), str(order.order_id),
-                        float(order.fee.base_fee), float(order.fee.commission),
-                        float(order.fee.stamp_tax),
-                        float(order.fee.other_broker_fee),
-                        (
-                            float(order.fee.aggregate_total)
-                            if order.fee.aggregate_total is not None
-                            else None
-                        ),
-                        float(order.fee.total_fee), order.fee.source, now,
-                    )
-                    for order in fee_orders
-                ],
-            )
         return {
             "validOrders": len(order_keys),
             "insertedOrders": len(order_keys - existing_keys),
@@ -591,16 +552,8 @@ class StateStore(SQLiteStateDatabase):
                     GROUP BY trade_date, broker_order_id
                 )
                 SELECT broker_order.*,
-                       broker_order_fee.base_fee,
-                       broker_order_fee.commission,
-                       broker_order_fee.stamp_tax,
-                       broker_order_fee.other_broker_fee,
-                       broker_order_fee.aggregate_total,
-                       broker_order_fee.total_fee,
-                       broker_order_fee.fee_source,
                        COALESCE(matched_total.quantity, 0) AS matched_quantity
                 FROM broker_order
-                LEFT JOIN broker_order_fee USING(trade_date, broker_order_id)
                 LEFT JOIN matched_total USING(trade_date, broker_order_id)
                 WHERE COALESCE(matched_total.quantity, 0) < filled_quantity
                 ORDER BY order_time, broker_order_id
@@ -711,11 +664,6 @@ class StateStore(SQLiteStateDatabase):
                     _now(),
                 ),
             )
-            connection.execute(
-                "UPDATE stock_info SET permission_status=?, permission_observed_at=? WHERE code=?",
-                (permission["status"], permission["observedAt"],
-                 permission["instrument"][:2].lower() + "." + permission["instrument"][2:]),
-            )
             row = connection.execute(
                 "SELECT * FROM broker_stock_permission WHERE instrument = ?",
                 (permission["instrument"],),
@@ -814,7 +762,7 @@ class StateStore(SQLiteStateDatabase):
         except (OSError, ValueError):
             return False
         columns = {
-            "datetime", "instrument", "score", "model_rank", "stable_rank",
+            "datetime", "instrument", "score", "model_rank",
             "execution_date", "generated_at", "contract_version",
             "ranking_contract_version",
         }
@@ -834,25 +782,25 @@ class StateStore(SQLiteStateDatabase):
         with self._connect() as connection:
             rows = connection.execute(
                 """
-                SELECT p.instrument, p.model_rank, p.stable_rank, p.score,
+                SELECT p.instrument, p.model_rank, p.score,
                        p.execution_date, p.generated_at, p.contract_version,
                        p.ranking_contract_version
                 FROM prediction_rank p
                 JOIN model_version mv ON mv.id = p.model_version_id
                 WHERE mv.artifact_hash = ? AND p.prediction_date = ?
-                ORDER BY p.stable_rank ASC, p.instrument ASC
+                ORDER BY p.model_rank ASC, p.instrument ASC
                 """,
                 (artifact_hash, prediction_date),
             ).fetchall()
         expected = frame.sort_values(
-            ["stable_rank", "instrument"], ascending=[True, True]
+            ["model_rank", "instrument"], ascending=[True, True]
         )
         if len(rows) != len(expected):
             return False
         return all(
             actual["instrument"] == row.instrument
             and actual["model_rank"] == int(row.model_rank)
-            and actual["stable_rank"] == rank
+            and actual["model_rank"] == rank
             and actual["score"] == float(row.score)
             and actual["execution_date"] == execution_date
             and actual["generated_at"] == generated_at
@@ -869,6 +817,7 @@ class StateStore(SQLiteStateDatabase):
     ) -> dict[str, Any]:
         """用途：导入单日预测制品并绑定模型；输入：模型目录与预测文件；输出：导入摘要。"""
         import pandas as pd
+        from stock_trading.research.ranking import model_ranks_valid
 
         self.initialize()
         set_log_context(progress="-/-", target=str(prediction_path))
@@ -877,11 +826,13 @@ class StateStore(SQLiteStateDatabase):
         required = {
             "datetime", "instrument", "score", "label",
             "execution_date", "generated_at", "contract_version",
-            "model_rank", "stable_rank", "ranking_contract_version",
+            "model_rank", "ranking_contract_version",
         }
         missing = sorted(required - set(predictions.columns))
         if missing:
             raise ValueError(f"prediction artifact is missing columns: {missing}")
+        if not model_ranks_valid(predictions):
+            raise ValueError("预测制品的模型排名与分数不一致")
         prediction_dates = pd.to_datetime(predictions["datetime"]).dt.date.unique()
         if len(prediction_dates) != 1:
             raise ValueError("prediction artifact must contain exactly one business date")
@@ -933,10 +884,16 @@ class StateStore(SQLiteStateDatabase):
                 )
                 set_log_context(progress="-/-", target="横截面排名")
                 LOGGER.info("写入横截面排名：候选数=%d", len(predictions))
-                # 全横截面原子替换，避免重排后被剔除证券仍留在旧快照中。
-                connection.execute(
-                    "DELETE FROM prediction_rank WHERE model_version_id = ? AND prediction_date = ?",
+                existing = connection.execute(
+                    "SELECT instrument FROM prediction_rank WHERE model_version_id = ? AND prediction_date = ?",
                     (model_id, business_date),
+                ).fetchall()
+                if existing and expected_execution < datetime.now(SHANGHAI_ZONE).date():
+                    raise ValueError("历史排名快照已存在，不能覆盖历史决策事实")
+                removed = {row["instrument"] for row in existing} - set(predictions["instrument"])
+                connection.executemany(
+                    "DELETE FROM prediction_rank WHERE model_version_id = ? AND prediction_date = ? AND instrument = ?",
+                    [(model_id, business_date, instrument) for instrument in removed],
                 )
                 prediction_rows = self._upsert_predictions(
                     connection, model_id, predictions
@@ -955,8 +912,6 @@ class StateStore(SQLiteStateDatabase):
                         cutoff_date,
                         deleted_old,
                     )
-                from stock_trading.state.stock_info import refresh_ranking
-                refresh_ranking(connection)
             self._finish_run(business_key, "SUCCESS", None)
         except BaseException as error:
             self._finish_run(business_key, "FAILED", str(error))
@@ -1003,7 +958,7 @@ class StateStore(SQLiteStateDatabase):
             query = """
                 SELECT p.model_version_id, p.prediction_date, p.execution_date,
                        p.generated_at, p.contract_version, p.instrument,
-                       p.model_rank, p.stable_rank, p.score,
+                       p.model_rank, p.score,
                        p.ranking_contract_version,
                        mv.model_id, mv.status AS model_status
                 FROM prediction_rank p
@@ -1012,7 +967,7 @@ class StateStore(SQLiteStateDatabase):
                   AND p.contract_version = ?
                   AND p.ranking_contract_version = ?
                   AND p.model_version_id = ?
-                ORDER BY p.stable_rank ASC, p.instrument ASC
+                ORDER BY p.model_rank ASC, p.instrument ASC
             """
             parameters: tuple[object, ...] = (
                 business_date,
@@ -1245,7 +1200,9 @@ class StateStore(SQLiteStateDatabase):
             rows = connection.execute(
                 """
                 SELECT execution_date,
-                       MAX(CASE WHEN instrument = ? THEN stable_rank END) AS decision_rank
+                       MAX(CASE WHEN instrument = ? THEN
+                           CASE WHEN execution_date < ? THEN rank ELSE model_rank END
+                       END) AS decision_rank
                 FROM prediction_rank
                 WHERE model_version_id = ? AND execution_date > ?
                   AND execution_date <= ? AND ranking_contract_version = ?
@@ -1254,7 +1211,7 @@ class StateStore(SQLiteStateDatabase):
                 GROUP BY execution_date ORDER BY execution_date
                 """,
                 (
-                    instrument, model_version_id, buy_date.isoformat(),
+                    instrument, business_date.isoformat(), model_version_id, buy_date.isoformat(),
                     business_date.isoformat(), RANKING_CONTRACT_VERSION, decision_time,
                 ),
             ).fetchall()
@@ -1748,21 +1705,20 @@ class StateStore(SQLiteStateDatabase):
         import pandas as pd
 
         rows = []
+        current_date = datetime.now(SHANGHAI_ZONE).date().isoformat()
         rankings = rankings.copy()
-        if "stable_rank" not in rankings.columns:
+        if "model_rank" not in rankings.columns:
             rankings = rankings.sort_values(
                 ["datetime", "score", "instrument"],
                 ascending=[True, False, True],
             )
-            rankings["stable_rank"] = (
+            rankings["model_rank"] = (
                 rankings.groupby("datetime", sort=True).cumcount() + 1
             )
-        if "model_rank" not in rankings.columns:
-            rankings["model_rank"] = rankings["stable_rank"]
         if "ranking_contract_version" not in rankings.columns:
             rankings["ranking_contract_version"] = "offline-test-full-rank-v1"
         ordered = rankings.sort_values(
-            ["datetime", "stable_rank", "instrument"],
+            ["datetime", "model_rank", "instrument"],
             ascending=[True, True, True],
         )
         for prediction_date, group in ordered.groupby("datetime", sort=True):
@@ -1780,27 +1736,27 @@ class StateStore(SQLiteStateDatabase):
                         row.instrument,
                         execution_rank,
                         int(row.model_rank),
-                        int(row.stable_rank),
                         str(row.ranking_contract_version),
                         float(row.score),
                         label,
                         _now(),
+                        current_date,
                     )
                 )
         connection.executemany(
             """
             INSERT INTO prediction_rank(
                 model_version_id, prediction_date, execution_date, generated_at,
-                contract_version, instrument, rank, model_rank, stable_rank,
+                contract_version, instrument, rank, model_rank,
                 ranking_contract_version, score, label, created_at
-            ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(model_version_id, prediction_date, instrument) DO UPDATE SET
                 execution_date = COALESCE(excluded.execution_date, prediction_rank.execution_date),
                 generated_at = COALESCE(excluded.generated_at, prediction_rank.generated_at),
                 contract_version = COALESCE(excluded.contract_version, prediction_rank.contract_version),
-                rank = excluded.rank,
+                rank = CASE WHEN excluded.execution_date >= ?
+                    THEN excluded.rank ELSE prediction_rank.rank END,
                 model_rank = excluded.model_rank,
-                stable_rank = excluded.stable_rank,
                 ranking_contract_version = excluded.ranking_contract_version,
                 score = excluded.score,
                 label = excluded.label,
@@ -1859,4 +1815,4 @@ def _research_result_row(row: sqlite3.Row) -> dict[str, Any]:
     return payload
 
 
-# AI_GENERATE_END----------------------- --------------------------------------------------------------------------------
+# AI_GENERATE_END----------------------- ----------------------------------------------------------------------------------

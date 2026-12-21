@@ -1,4 +1,4 @@
-# AI_GENERATE_START--------- ----------
+# AI_GENERATE_START--------- -----------
 
 from __future__ import annotations
 
@@ -6,7 +6,6 @@ import json
 import logging
 import time
 from collections import deque
-from dataclasses import replace
 from datetime import date, timedelta
 from decimal import Decimal, ROUND_HALF_UP
 
@@ -15,7 +14,7 @@ from stock_trading.broker.client import (
     BrokerSafetyError,
     ZXBrokerClient,
 )
-from stock_trading.broker.models import BrokerFeeBreakdown, BrokerOrder
+from stock_trading.broker.models import BrokerOrder
 from stock_trading.config import AppConfig
 from stock_trading.state.store import StateStore
 from stock_trading.trading.strategy import permission_scope
@@ -43,18 +42,9 @@ class BrokerOrderSyncService:
 
     def sync_today(self, business_date: date) -> dict[str, object]:
         received = self._broker.get_today_orders()
-        orders = tuple(
-            replace(
-                order,
-                fee=order.fee or BrokerFeeBreakdown.business_zero(
-                    Decimal(str(self._config.trading_order_fee))
-                ),
-            )
-            for order in received
-        )
         self._state_store.reconcile_order_intents(received)
         summary = self._state_store.upsert_broker_orders(
-            _valid_orders(orders, business_date, business_date)
+            _valid_orders(received, business_date, business_date)
         )
         summary["settlement"] = IncrementalSettlementService(
             self._config, self._state_store
@@ -73,18 +63,7 @@ class BrokerOrderSyncService:
             )
             LOGGER.info("历史订单同步窗口开始")
             received = self._broker.get_history_orders(window_start, window_end)
-            orders_with_fees = tuple(
-                replace(
-                    order,
-                    fee=order.fee or BrokerFeeBreakdown.business_zero(
-                        Decimal(str(self._config.trading_order_fee))
-                    ),
-                )
-                for order in received
-            )
-            valid_orders = _valid_orders(
-                orders_with_fees, window_start, window_end
-            )
+            valid_orders = _valid_orders(received, window_start, window_end)
             self._state_store.reconcile_order_intents(valid_orders)
             summary = self._state_store.upsert_broker_orders(valid_orders)
             summary["receivedOrders"] = len(received)
@@ -256,18 +235,12 @@ class IncrementalSettlementService:
         quantity: int,
     ) -> Decimal:
         filled_quantity = int(order["filled_quantity"])
-        total_fee = self._order_fee(order)
+        total_fee = _money(Decimal(str(self._config.trading_order_fee)))
         before = _money(total_fee * Decimal(settled_before) / filled_quantity)
         after = _money(
             total_fee * Decimal(settled_before + quantity) / filled_quantity
         )
         return after - before
-
-    def _order_fee(self, order: dict[str, object]) -> Decimal:
-        value = order.get("total_fee")
-        if value is not None:
-            return _money(Decimal(str(value)))
-        return _money(Decimal(str(self._config.trading_order_fee)))
 
 
 def _month_windows(start_date: date, end_date: date):
@@ -644,4 +617,4 @@ def _is_auth_failure(message: str) -> bool:
     )
 
 
-# AI_GENERATE_END--------- ----------
+# AI_GENERATE_END--------- -----------

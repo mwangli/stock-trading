@@ -1,4 +1,4 @@
-# AI_GENERATE_START- -------------
+# AI_GENERATE_START- ---------------
 
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Iterator
 
 
-SCHEMA_VERSION = 16
+SCHEMA_VERSION = 18
 _MODEL_ID_MIGRATION = """
 ALTER TABLE model_version ADD COLUMN model_id TEXT NOT NULL DEFAULT 'legacy';
 ALTER TABLE model_evaluation ADD COLUMN model_id TEXT NOT NULL DEFAULT 'legacy';
@@ -63,7 +63,7 @@ ALTER TABLE broker_stock_permission ADD COLUMN response_json TEXT;
 ALTER TABLE broker_stock_permission ADD COLUMN response_msg TEXT;
 """
 SCHEMA_MIGRATIONS[10] = ""
-SCHEMA_MIGRATIONS[11] = """
+_PREDICTION_RANK_MIGRATION = """
 ALTER TABLE prediction_rank ADD COLUMN model_rank INTEGER;
 ALTER TABLE prediction_rank ADD COLUMN stable_rank INTEGER;
 ALTER TABLE prediction_rank ADD COLUMN ranking_contract_version TEXT;
@@ -71,6 +71,7 @@ UPDATE prediction_rank
 SET model_rank = rank, stable_rank = rank
 WHERE model_rank IS NULL OR stable_rank IS NULL;
 """
+SCHEMA_MIGRATIONS[11] = _PREDICTION_RANK_MIGRATION
 
 _MODEL_RESEARCH_SCHEMA = """
 CREATE TABLE IF NOT EXISTS model_research (
@@ -172,7 +173,7 @@ SCHEMA_MIGRATIONS = {
 SCHEMA_MIGRATIONS[14] = "DROP TABLE IF EXISTS broker_permission;"
 SCHEMA_MIGRATIONS[15] = ""
 
-_STOCK_INFO_SCHEMA = """
+_LEGACY_STOCK_INFO_SCHEMA = """
 CREATE TABLE IF NOT EXISTS stock_info (
     code TEXT PRIMARY KEY,
     as_of_date TEXT,
@@ -208,7 +209,71 @@ CREATE TABLE IF NOT EXISTS stock_info_meta (
 );
 """
 
+_STOCK_INFO_SCHEMA = """
+CREATE TABLE IF NOT EXISTS stock_info (
+    code TEXT PRIMARY KEY,
+    as_of_date TEXT,
+    listed_date TEXT,
+    name TEXT,
+    market TEXT,
+    market_category TEXT,
+    update_time TEXT,
+    price REAL,
+    change_amount REAL,
+    change_percent REAL,
+    volume REAL,
+    amount REAL,
+    turnover_rate REAL,
+    volume_ratio REAL,
+    circulating_market_value REAL,
+    permission_scope TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_stock_info_price ON stock_info(price);
+CREATE TABLE IF NOT EXISTS stock_info_meta (
+    singleton INTEGER PRIMARY KEY CHECK(singleton = 1),
+    as_of_date TEXT,
+    updated_at TEXT NOT NULL
+);
+"""
+
+_STOCK_INFO_MIGRATION = _LEGACY_STOCK_INFO_SCHEMA + """
+DROP TRIGGER IF EXISTS stock_info_model_insert;
+DROP TRIGGER IF EXISTS stock_info_model_update;
+DROP INDEX IF EXISTS idx_stock_info_permission;
+ALTER TABLE stock_info DROP COLUMN stable_rank;
+ALTER TABLE stock_info DROP COLUMN model_rank;
+ALTER TABLE stock_info DROP COLUMN score;
+ALTER TABLE stock_info DROP COLUMN permission_status;
+ALTER TABLE stock_info DROP COLUMN permission_observed_at;
+ALTER TABLE stock_info_meta DROP COLUMN model_id;
+ALTER TABLE stock_info_meta DROP COLUMN ranking_date;
+ALTER TABLE stock_info_meta DROP COLUMN execution_date;
+DROP TABLE IF EXISTS broker_order_fee;
+"""
+SCHEMA_MIGRATIONS = {
+    version: migration + _STOCK_INFO_MIGRATION
+    for version, migration in SCHEMA_MIGRATIONS.items()
+}
+SCHEMA_MIGRATIONS[16] = _STOCK_INFO_MIGRATION
+_RANK_MIGRATION = """
+UPDATE prediction_rank SET rank = COALESCE(stable_rank, rank);
+ALTER TABLE prediction_rank DROP COLUMN stable_rank;
+"""
+SCHEMA_MIGRATIONS = {
+    version: migration + (_PREDICTION_RANK_MIGRATION if version < 11 else "") + _RANK_MIGRATION
+    for version, migration in SCHEMA_MIGRATIONS.items()
+}
+SCHEMA_MIGRATIONS[17] = _RANK_MIGRATION
+
 SCHEMA = """
+CREATE TABLE IF NOT EXISTS runtime_model (
+    singleton INTEGER PRIMARY KEY CHECK(singleton = 1),
+    model_id TEXT NOT NULL,
+    release_root TEXT NOT NULL,
+    artifact_hash TEXT NOT NULL,
+    activated_at TEXT NOT NULL
+);
+
 -- 任务运行记录：保存可恢复、可幂等任务的执行状态。
 CREATE TABLE IF NOT EXISTS task_run (
     id INTEGER PRIMARY KEY AUTOINCREMENT, -- 本地自增主键，仅用于库内关联和排序。
@@ -246,9 +311,8 @@ CREATE TABLE IF NOT EXISTS prediction_rank (
     generated_at TEXT, -- 实际信号生成时间，UTC ISO-8601。
     contract_version TEXT, -- 交易时间合同版本，旧排名为空。
     instrument TEXT NOT NULL, -- Qlib 标准证券代码，例如 SH600000。
-    rank INTEGER NOT NULL, -- 兼容字段，保存 stable_rank 对应的执行前排序。
+    rank INTEGER NOT NULL, -- 历史执行排序，新增记录与模型排名一致。
     model_rank INTEGER, -- 模型原始完整横截面排名。
-    stable_rank INTEGER, -- 仅使用历史排名平滑后的执行前排名。
     ranking_contract_version TEXT, -- 完整横截面排名合同版本。
     score REAL NOT NULL, -- 模型输出的排序分数。
     label REAL, -- 标签成熟后回填的真实收益标签，未成熟时为空。
@@ -337,23 +401,6 @@ CREATE INDEX IF NOT EXISTS idx_broker_order_fifo
 ON broker_order(instrument, direction, order_time);
 CREATE INDEX IF NOT EXISTS idx_broker_order_trade_date
 ON broker_order(trade_date);
-
--- 券商费用事实：当前无真实字段时保存固定 5 元和零额外费用。
-CREATE TABLE IF NOT EXISTS broker_order_fee (
-    trade_date TEXT NOT NULL,
-    broker_order_id TEXT NOT NULL,
-    base_fee REAL NOT NULL,
-    commission REAL NOT NULL,
-    stamp_tax REAL NOT NULL,
-    other_broker_fee REAL NOT NULL,
-    aggregate_total REAL,
-    total_fee REAL NOT NULL,
-    fee_source TEXT NOT NULL CHECK(fee_source IN ('BUSINESS_ZERO','BROKER_ACTUAL')),
-    updated_at TEXT NOT NULL,
-    PRIMARY KEY(trade_date, broker_order_id),
-    FOREIGN KEY(trade_date, broker_order_id)
-        REFERENCES broker_order(trade_date, broker_order_id)
-);
 
 -- 已实现交易：一行对应一个买单与一个卖单形成的 FIFO 闭环。
 CREATE TABLE IF NOT EXISTS realized_trade (
@@ -538,4 +585,4 @@ class SQLiteStateDatabase:
         finally:
             connection.close()
 
-# AI_GENERATE_END- -------------
+# AI_GENERATE_END- ---------------

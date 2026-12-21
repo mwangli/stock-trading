@@ -1,4 +1,4 @@
-# AI_GENERATE_START------13-------------- -------------------------------
+# AI_GENERATE_START------14-------------- -------------------------------
 
 from __future__ import annotations
 
@@ -27,14 +27,14 @@ from stock_trading.performance import (
     RealizedProfit,
     monthly_realized_performance,
 )
-from stock_trading.research.ranking import rank_prediction_history
+from stock_trading.research.ranking import model_ranks_valid
 from stock_trading.trading.strategy import PositionExitDecision, decide_position_exit
 from stock_trading.utils.logging_utils import set_log_context, should_log_progress
 
 
 LOGGER = logging.getLogger(__name__)
 
-BACKTEST_ENGINE_CONTRACT_VERSION = "portfolio-state-machine-v2"
+BACKTEST_ENGINE_CONTRACT_VERSION = "portfolio-state-machine-v3-model-rank"
 
 
 def window_benchmark_valid(
@@ -136,14 +136,13 @@ class PortfolioBacktester:
         config: BacktestConfig,
         model_spec: ModelSpec,
         *,
-        ranking_column: str = "stable_rank",
+        ranking_column: str = "model_rank",
         position_slots: int = 1,
         max_position_fraction: float = 1.0,
-        rank_weights: tuple[float, float, float] | None = None,
         market_cache: BacktestMarketCache | None = None,
     ) -> None:
-        if ranking_column not in {"model_rank", "stable_rank"}:
-            raise ValueError("ranking_column must be model_rank or stable_rank")
+        if ranking_column != "model_rank":
+            raise ValueError("ranking_column must be model_rank")
         if position_slots <= 0:
             raise ValueError("position_slots must be positive")
         if not 0 < max_position_fraction <= 1:
@@ -151,27 +150,22 @@ class PortfolioBacktester:
         self._ranking_column = ranking_column
         self._position_slots = position_slots
         self._max_position_fraction = max_position_fraction
-        self._rank_weights = rank_weights
         self._market_store = market_store
         self._calendar = pd.DatetimeIndex(
             pd.to_datetime(calendar_path.read_text(encoding="utf-8").splitlines())
         )
-        self._predictions = pd.read_parquet(prediction_path).dropna(
-            subset=["score", "model_rank", "stable_rank"]
-        )
+        self._predictions = pd.read_parquet(prediction_path)
+        self._predictions["datetime"] = pd.to_datetime(self._predictions["datetime"])
+        if not model_ranks_valid(self._predictions):
+            raise ValueError("预测制品的模型排名与分数不一致")
         self._predictions = self._predictions.sort_values(
-            ["datetime", "stable_rank", "instrument"],
+            ["datetime", "model_rank", "instrument"],
             ascending=[True, True, True],
-        )
-        self._predictions["datetime"] = pd.to_datetime(
-            self._predictions["datetime"]
         )
         for column in ("source_model_hash", "source_window_id"):
             if column in self._predictions:
                 values = self._predictions[column].astype(object)
                 self._predictions[column] = values.where(values.notna(), None)
-        if rank_weights is not None:
-            self._predictions = rank_prediction_history(self._predictions, rank_weights)
         self._config = config
         self._model_spec = model_spec
         stocks = self._market_store.read_stock_basics()
@@ -395,7 +389,7 @@ class PortfolioBacktester:
                 LOGGER.info("回测行情加载完成")
 
     def _tradable_rankings(self) -> dict[pd.Timestamp, pd.DataFrame]:
-        """保留完整平滑排名；权限、行情和资金过滤只在交易决策层执行。"""
+        """保留完整模型排名；权限、行情和资金过滤只在交易决策层执行。"""
         frame = self._predictions.assign(
             instrument=self._predictions["instrument"].map(normalize_instrument)
         )
@@ -786,7 +780,6 @@ class PortfolioBacktester:
                 "rankingColumn": self._ranking_column,
                 "positionSlots": self._position_slots,
                 "maxPositionFraction": self._max_position_fraction,
-                "rankWeights": list(self._rank_weights) if self._rank_weights is not None else None,
             },
             "averageCapitalUtilization": (
                 sum(capital_utilization) / len(capital_utilization)
@@ -1068,6 +1061,8 @@ def backtest_artifact_valid(
         or not required_equity.issubset(equity.columns)
         or not isinstance(config, dict)
         or not isinstance(optimization_config, dict)
+        or optimization_config.get("rankingColumn") != "model_rank"
+        or "rankWeights" in optimization_config
         or not isinstance(summary.get("openPositions"), list)
         or not isinstance(summary.get("simulationPeriod"), dict)
         or not {"signalStart", "signalEnd", "lastBuyDate", "settlementEnd", "actualEnd"}.issubset(summary["simulationPeriod"])
@@ -1139,4 +1134,4 @@ def read_backtest_summary(directory: Path) -> dict[str, object]:
     """读取模型回测摘要。"""
     return json.loads((directory / "summary.json").read_text(encoding="utf-8"))
 
-# AI_GENERATE_END------13-------------- -------------------------------
+# AI_GENERATE_END------14-------------- -------------------------------

@@ -1,4 +1,4 @@
-# AI_GENERATE_START--------
+# AI_GENERATE_START---------
 
 from __future__ import annotations
 
@@ -96,11 +96,6 @@ class JobStore:
                     created_at TEXT NOT NULL, started_at TEXT, finished_at TEXT,
                     result_json TEXT, error TEXT
                 );
-                CREATE TABLE IF NOT EXISTS runtime_model (
-                    singleton INTEGER PRIMARY KEY CHECK(singleton = 1),
-                    model_id TEXT NOT NULL, release_root TEXT NOT NULL,
-                    artifact_hash TEXT NOT NULL, activated_at TEXT NOT NULL
-                );
                 CREATE TABLE IF NOT EXISTS parquet_index_root (
                     root_path TEXT PRIMARY KEY,
                     status TEXT NOT NULL CHECK(status IN ('INDEXING', 'READY', 'FAILED')),
@@ -129,8 +124,6 @@ class JobStore:
                 CREATE INDEX IF NOT EXISTS idx_parquet_index_file_root_category
                     ON parquet_index_file(root_path, category_key);
             """)
-            from stock_trading.state.stock_info import install_model_triggers
-            install_model_triggers(connection)
 
     @contextmanager
     def connect(self) -> Iterator[sqlite3.Connection]:
@@ -266,4 +259,4 @@ class JobStore:
                 break
         return {"lines": redact(list(lines))}
 
-# AI_GENERATE_END--------
+# AI_GENERATE_END---------

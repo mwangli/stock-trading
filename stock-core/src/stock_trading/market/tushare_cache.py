@@ -1,8 +1,9 @@
-# AI_GENERATE_START-
+# AI_GENERATE_START--
 
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
 import tempfile
@@ -12,6 +13,8 @@ from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
 from stock_trading.runtime.jobs import execution_lock
+
+LOGGER = logging.getLogger(__name__)
 
 
 class TushareCache:
@@ -47,6 +50,7 @@ class TushareCache:
             if data_path.is_file():
                 return self._read(data_path, api, day, params, fields)
             if attempted_path.exists():
+                LOGGER.error("TuShare 请求缓存未完成：接口=%s；日期=%s；不允许自动重复请求", api, day)
                 raise RuntimeError("Tushare 请求已尝试但缓存未完成，不允许自动重复请求")
             payload = json.dumps(
                 {"api_name": api, "token": self._token, "params": params, "fields": ",".join(fields)},
@@ -66,16 +70,25 @@ class TushareCache:
             try:
                 with urlopen(request, timeout=60) as response:
                     result = json.load(response)
-            except (HTTPError, URLError, TimeoutError, OSError, UnicodeError, ValueError):
+            except (HTTPError, URLError, TimeoutError, OSError, UnicodeError, ValueError) as error:
+                http_status = error.code if isinstance(error, HTTPError) and type(error.code) is int else None
+                reason_type = type(error.reason).__name__ if isinstance(error, URLError) else None
+                LOGGER.error(
+                    "TuShare 请求失败：接口=%s；日期=%s；异常类型=%s；HTTP状态码=%s；网络原因类型=%s",
+                    api, day, type(error).__name__, http_status, reason_type,
+                )
                 raise RuntimeError("Tushare 请求失败或结果无法确认，未自动重试") from None
             if not isinstance(result, dict):
+                LOGGER.error("TuShare 返回无效结果：接口=%s；日期=%s", api, day)
                 raise RuntimeError(f"Tushare 接口 {api} 返回无效结果，未自动重试")
             code = result.get("code")
             if code != 0:
                 error_code = str(code) if type(code) is int else "UNKNOWN"
+                LOGGER.error("TuShare 接口返回错误：接口=%s；日期=%s；错误码=%s", api, day, error_code)
                 raise RuntimeError(f"Tushare 接口 {api} 请求失败：错误码={error_code}，未自动重试")
             data = result.get("data")
             if not isinstance(data, dict):
+                LOGGER.error("TuShare 返回数据无效：接口=%s；日期=%s", api, day)
                 raise ValueError("Tushare 返回数据无效")
             response_fields = data.get("fields")
             items = data.get("items")
@@ -87,6 +100,7 @@ class TushareCache:
                 or not isinstance(items, list)
                 or any(not isinstance(item, list) or len(item) != len(fields) for item in items)
             ):
+                LOGGER.error("TuShare 返回字段或数据行不完整：接口=%s；日期=%s", api, day)
                 raise ValueError("Tushare 返回字段或数据行不完整")
             rows = [dict(zip(response_fields, item, strict=True)) for item in items]
             record = {
@@ -143,4 +157,4 @@ class TushareCache:
         return record["data"]
 
 
-# AI_GENERATE_END-
+# AI_GENERATE_END--

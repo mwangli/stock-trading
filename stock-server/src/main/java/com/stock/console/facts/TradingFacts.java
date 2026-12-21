@@ -259,9 +259,8 @@ public class TradingFacts {
                        order_price AS price, order_quantity AS quantity,
                        average_fill_price, filled_quantity, status, raw_status,
                        market, order_time, orders.updated_at, 'BROKER' AS source,
-                       coalesce(fee.total_fee, 0) AS total_fee
+                       NULL AS total_fee
                 FROM trading.broker_order orders
-                LEFT JOIN trading.broker_order_fee fee USING(trade_date, broker_order_id)
                 UNION ALL
                 SELECT client_order_id AS broker_order_id, instrument, NULL AS stock_name,
                        side, price, quantity, NULL AS average_fill_price,

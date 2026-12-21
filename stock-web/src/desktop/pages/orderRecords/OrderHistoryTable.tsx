@@ -21,7 +21,7 @@ interface BrokerOrder {
   filledQuantity: number;
   averageFillPrice?: number;
   transactionAmount: number;
-  commission: number;
+  commission?: number;
   status: string;
   orderTime: string;
 }
@@ -116,7 +116,7 @@ const OrderHistoryTable: React.FC = () => {
           filledQuantity,
           averageFillPrice,
           transactionAmount: (averageFillPrice ?? price) * (filledQuantity || quantity),
-          commission: Number(item.total_fee ?? 0),
+          commission: item.total_fee == null ? undefined : Number(item.total_fee),
           status: String(item.status ?? item.raw_status ?? ''),
           orderTime: String(item.order_time ?? item.updated_at ?? ''),
         };
@@ -241,7 +241,7 @@ const OrderHistoryTable: React.FC = () => {
         { key: 'filledQuantity', label: localizedText('成交数量', 'Filled quantity'), value: item.filledQuantity },
         { key: 'averageFillPrice', label: localizedText('成交均价', 'Average fill price'), value: money(item.averageFillPrice) },
         { key: 'transactionAmount', label: localizedText('成交金额', 'Transaction amount'), value: money(item.transactionAmount) },
-        { key: 'commission', label: localizedText('手续费', 'Commission'), value: money(item.commission) },
+        { key: 'commission', label: localizedText('手续费', 'Commission'), value: item.commission == null ? '—' : money(item.commission) },
         { key: 'orderTime', label: localizedText('委托时间', 'Order time'), value: formatDateTime(item.orderTime) },
       ],
     });
@@ -364,7 +364,7 @@ const OrderHistoryTable: React.FC = () => {
                 <div><span>{t('historyOrders.columns.orderQuantity')}</span><strong>{item.orderQuantity}</strong></div>
                 <div><span>{t('historyOrders.columns.filledQuantity')}</span><strong>{item.filledQuantity}</strong></div>
                 <div><span>{t('historyOrders.columns.transactionAmount')}</span><strong>{money(item.transactionAmount)}</strong></div>
-                <div><span>{t('historyOrders.columns.commission')}</span><strong>{money(item.commission)}</strong></div>
+                <div><span>{t('historyOrders.columns.commission')}</span><strong>{item.commission == null ? '—' : money(item.commission)}</strong></div>
               </div>
               <footer className="order-records-mobile-card-footer">
                 <span>{formatDateTime(item.orderTime)}</span>

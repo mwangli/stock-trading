@@ -200,7 +200,7 @@
       "code": "股票代码",
       "name": "股票名称",
       "market": "市场",
-      "stableRank": "执行前排名",
+      "modelRank": "模型排名",
       "permissionScope": "板块分类",
       "permissionStatus": "交易权限",
       "price": "最新收盘价",

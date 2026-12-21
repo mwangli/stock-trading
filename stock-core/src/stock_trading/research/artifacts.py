@@ -1,4 +1,4 @@
-# AI_GENERATE_START------------- -----------------------------
+# AI_GENERATE_START-------------- -----------------------------
 
 from __future__ import annotations
 
@@ -28,6 +28,7 @@ from stock_trading.research.config import (
 )
 from stock_trading.market.domain import shift_trade_date, to_market_code
 from stock_trading.performance import PERFORMANCE_CONTRACT_VERSION
+from stock_trading.research.ranking import model_ranks_valid
 
 _PROJECT_ROOT = Path(__file__).resolve().parents[3]
 
@@ -96,17 +97,18 @@ def load_valid_prediction_artifact(
         not frame.empty
         and contract_valid
         and {
-            "datetime", "instrument", "model_rank", "stable_rank", "score", "label",
+            "datetime", "instrument", "model_rank", "score", "label",
             "ranking_contract_version",
         }.issubset(frame.columns)
         and len(dates) == 1
         and dates[0] == prediction_date
         and frame["instrument"].is_unique
         and frame["score"].notna().all()
-        and frame["model_rank"].nunique() == len(frame)
-        and frame["stable_rank"].tolist() == list(range(1, len(frame) + 1))
+        and frame["model_rank"].notna().all()
+        and frame.sort_values(["score", "instrument"], ascending=[False, True])["model_rank"].tolist()
+        == list(range(1, len(frame) + 1))
     )
-    return frame if valid else None
+    return frame.sort_values(["model_rank", "instrument"]).reset_index(drop=True) if valid else None
 
 
 def _prediction_model_artifacts_valid(directory: Path, spec: PredictionModelSpec) -> bool:
@@ -188,7 +190,7 @@ def model_artifacts_valid(directory: Path, spec: ModelSpec | PredictionModelSpec
             return False
         metrics = json.loads((directory / "metrics.json").read_text(encoding="utf-8"))
         prediction_columns = [
-            "datetime", "instrument", "score", "model_rank", "stable_rank"
+            "datetime", "instrument", "score", "model_rank"
         ]
         if spec.training_objective == "two_stage":
             prediction_columns.extend(
@@ -224,9 +226,7 @@ def model_artifacts_valid(directory: Path, spec: ModelSpec | PredictionModelSpec
             .all()
         )
     return (
-        not predictions.empty
-        and predictions["score"].notna().any()
-        and predictions[["model_rank", "stable_rank"]].notna().all().all()
+        model_ranks_valid(predictions)
         and metrics.get("timeContractVersion") == TRADING_TIME_CONTRACT
         and metrics.get("labelContract") == expected_label_contract(spec)
         and metrics.get("modelId") == spec.model_id
@@ -401,4 +401,4 @@ def _fingerprint_hash(payload: object) -> str:
     return hashlib.sha256(encoded).hexdigest()
 
 
-# AI_GENERATE_END------------- -----------------------------
+# AI_GENERATE_END-------------- -----------------------------
