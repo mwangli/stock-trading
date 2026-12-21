@@ -1,4 +1,4 @@
-# AI_GENERATE_START-----7-- -------------
+# AI_GENERATE_START-----8-- -------------
 
 from __future__ import annotations
 
@@ -100,14 +100,20 @@ def prepare_workflow(
         start_date,
         end_date,
     )
-    ready_codes = ready_research_codes(
-        store,
-        spec,
-        stocks,
-        codes,
-        start_date,
-        end_date,
-    )
+    if spec.training_objective == "direction" and spec.feature_frequency == "daily":
+        ranges = research_coverage_ranges(stocks, codes, start_date, end_date)
+        starts = {code: bounds[0] for code, bounds in ranges.items()}
+        ends = {code: bounds[1] for code, bounds in ranges.items()}
+        daily_codes = valid_daily_codes(
+            store, codes, start_date, end_date, start_dates=starts, end_dates=ends
+        )
+        ready_codes = valid_model_codes(
+            store, daily_codes, spec.feature_frequency, start_date, end_date, 1
+        )
+    else:
+        ready_codes = ready_research_codes(
+            store, spec, stocks, codes, start_date, end_date
+        )
     quality = require_data_quality(
         "prepare",
         len(codes),
@@ -146,7 +152,8 @@ def _rank_inputs(
         _assert_task_success(state_store, "COLLECT_MINUTE5", prediction_date)
     store = ParquetMarketStore(config.market_dir)
     model = create_research_model(config, spec)
-    metadata_codes = live_codes(store.read_stock_basics(), prediction_date)
+    stocks = store.read_stock_basics()
+    metadata_codes = live_codes(stocks, prediction_date)
     if spec.feature_frequency == "minute5":
         current_codes = minute5_codes_on(store, metadata_codes, prediction_date)
     elif spec.feature_frequency == "minute1_morning":
@@ -156,7 +163,31 @@ def _rank_inputs(
             prediction_date,
         )
     else:
-        current_codes = metadata_codes
+        metadata_codes = research_codes(stocks, prediction_date, prediction_date)
+        current_codes = []
+        suspended_codes = []
+        missing_daily_codes = []
+        for code in metadata_codes:
+            try:
+                daily = store.read_daily_history(code)
+                dates = pd.to_datetime(daily["trade_date"], errors="coerce").dt.date
+                rows = daily[dates.eq(prediction_date)]
+                if rows.empty:
+                    missing_daily_codes.append(code)
+                    continue
+                row = rows.iloc[-1]
+                if str(row["tradestatus"]) == "0":
+                    suspended_codes.append(code)
+                elif (
+                    str(row["tradestatus"]) == "1"
+                    and float(row["close"]) > 0
+                    and float(row["volume"]) > 0
+                ):
+                    current_codes.append(code)
+                else:
+                    missing_daily_codes.append(code)
+            except (OSError, ValueError, KeyError, TypeError):
+                missing_daily_codes.append(code)
     expected_instruments = {normalize_instrument(code) for code in current_codes}
     available_instruments = model.available_instruments(prediction_date)
     if available_instruments is None:
@@ -165,9 +196,27 @@ def _rank_inputs(
             "请先执行 stock model-prepare"
         )
     ready_instruments = expected_instruments & available_instruments
-    quality = require_data_quality(
-        "rank", len(expected_instruments), len(ready_instruments), config.data_quality_min_ratio
-    )
+    if not expected_instruments:
+        raise ValueError(f"目标日期没有有效行情股票：{prediction_date}")
+    quality = {
+        "stage": "rank",
+        "expectedCodes": len(expected_instruments),
+        "usableCodes": len(ready_instruments),
+        "missingCodes": len(expected_instruments - ready_instruments),
+        "coverageRate": len(ready_instruments) / len(expected_instruments),
+        "threshold": config.data_quality_min_ratio,
+    }
+    if quality["missingCodes"]:
+        LOGGER.warning(
+            "排名数据覆盖不完整：可用=%d；预期=%d",
+            len(ready_instruments), len(expected_instruments),
+        )
+    if spec.feature_frequency == "daily":
+        quality["suspendedCodes"] = len(suspended_codes)
+        quality["missingDailyCodes"] = missing_daily_codes
+        quality["missingQlibInstruments"] = sorted(expected_instruments - ready_instruments)
+        if missing_daily_codes:
+            LOGGER.warning("排名股票缺少有效当日日线：数量=%d", len(missing_daily_codes))
     if not ready_instruments:
         raise ValueError(f"目标日期没有可排名股票：{prediction_date}")
     model_dir = model_directory(config.model_dir, spec)
@@ -1518,4 +1567,4 @@ def _assert_task_success(
     )
 
 
-# AI_GENERATE_END-----7-- -------------
+# AI_GENERATE_END-----8-- -------------

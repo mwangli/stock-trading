@@ -1,4 +1,4 @@
-# AI_GENERATE_START--------------------- ------------------------------------------
+# AI_GENERATE_START---------------------- ------------------------------------------
 
 from __future__ import annotations
 
@@ -852,8 +852,6 @@ class QlibBinaryStore:
             & (daily.index.date <= end_date)
             & daily["tradestatus"].astype(str).eq("1")
         ]
-        if not isinstance(self._spec, PredictionModelSpec):
-            daily = daily[~daily["is_st"].astype(str).eq("1")]
         factors = self._market_store.read_factors(code).set_index("operate_date")
         if isinstance(self._spec, PredictionModelSpec):
             exact = pd.to_numeric(factors["cumulative_factor"], errors="coerce").reindex(daily.index)
@@ -1340,4 +1338,4 @@ class QlibBinaryStore:
             raise
         shutil.rmtree(backup, ignore_errors=True)
 
-# AI_GENERATE_END--------------------- ------------------------------------------
+# AI_GENERATE_END---------------------- ------------------------------------------

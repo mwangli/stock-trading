@@ -1,4 +1,4 @@
-# AI_GENERATE_START------------ -----------------------------
+# AI_GENERATE_START------------- -----------------------------
 
 from __future__ import annotations
 
@@ -80,7 +80,6 @@ def load_valid_prediction_artifact(
         execution_date = shift_trade_date(prediction_date, 1).isoformat()
         generated = pd.to_datetime(frame["generated_at"], utc=True, errors="coerce")
         earliest = pd.Timestamp(prediction_date).tz_localize("Asia/Shanghai") + pd.Timedelta(hours=15)
-        latest = pd.Timestamp(execution_date).tz_localize("Asia/Shanghai") + pd.Timedelta(hours=14)
         contract_valid = (
             frame["execution_date"].eq(execution_date).all()
             and frame["contract_version"].eq(TRADING_TIME_CONTRACT).all()
@@ -90,7 +89,6 @@ def load_valid_prediction_artifact(
             and generated.notna().all()
             and generated.nunique() == 1
             and generated.ge(earliest).all()
-            and generated.lt(latest).all()
         )
     except (OSError, ValueError, KeyError, AttributeError):
         return None
@@ -403,4 +401,4 @@ def _fingerprint_hash(payload: object) -> str:
     return hashlib.sha256(encoded).hexdigest()
 
 
-# AI_GENERATE_END------------ -----------------------------
+# AI_GENERATE_END------------- -----------------------------

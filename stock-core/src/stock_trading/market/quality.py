@@ -1,4 +1,4 @@
-# AI_GENERATE_START- ------------
+# AI_GENERATE_START- -------------
 
 from __future__ import annotations
 
@@ -828,7 +828,12 @@ def valid_model_codes(
         for code in codes:
             try:
                 if frequency == "daily":
-                    frame = _eligible_daily_rows(store.read_daily_history(code))
+                    frame = store.read_daily_history(code)
+                    frame = frame[
+                        frame["tradestatus"].astype(str).eq("1")
+                        & frame["close"].astype(float).gt(0)
+                        & frame["volume"].astype(float).gt(0)
+                    ]
                     dates = pd.to_datetime(frame["trade_date"], errors="raise").dt.date
                     usable = frame[dates.between(start_date, end_date)]
                 elif frequency == "minute5":
@@ -929,4 +934,4 @@ def _eligible_daily_rows(frame: pd.DataFrame) -> pd.DataFrame:
             & (frame["volume"].astype(float) > 0)
         ]
 
-# AI_GENERATE_END- ------------
+# AI_GENERATE_END- -------------

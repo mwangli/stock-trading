@@ -1,4 +1,4 @@
-# AI_GENERATE_START------------------------- ----------------------------------------------
+# AI_GENERATE_START-------------------------- ----------------------------------------------
 
 from __future__ import annotations
 
@@ -784,8 +784,15 @@ def predict_configured_model(
     scored = _prediction_scores(model_dir, features, eligible_instruments)
     if scored.empty:
         raise ValueError(f"目标日期没有可排名股票：{prediction_date}")
+    missing: list[str] = []
+    if eligible_instruments is not None:
+        ranked = set(scored.index.get_level_values("instrument").astype(str).str.upper())
+        missing = sorted({value.upper() for value in eligible_instruments} - ranked)
+        if missing:
+            LOGGER.warning("目标日期缺少预测分数：数量=%d", len(missing))
     return {
         "modelId": spec.model_id,
+        "missingInstruments": missing,
         **_persist_prediction(
             spec, scored, metrics, model_dir, prediction_date, universe_rows
         ),
@@ -1378,4 +1385,4 @@ def walk_forward_model_segments(
     return tuple(windows)
 
 
-# AI_GENERATE_END------------------------- ----------------------------------------------
+# AI_GENERATE_END-------------------------- ----------------------------------------------

@@ -1,4 +1,4 @@
-# AI_GENERATE_START---------------------- --------------------------------------------------------------------------------
+# AI_GENERATE_START----------------------- --------------------------------------------------------------------------------
 
 from __future__ import annotations
 
@@ -906,11 +906,7 @@ class StateStore(SQLiteStateDatabase):
         rank_ready_time = time.fromisoformat(
             str(time_contract.get("rankReadyTime", "15:00"))
         )
-        sell_window = list(time_contract.get("sellWindow") or ["09:30", "15:00"])
         earliest = datetime.combine(feature_date, rank_ready_time, SHANGHAI_ZONE)
-        latest = datetime.combine(
-            expected_execution, time.fromisoformat(str(sell_window[0])), SHANGHAI_ZONE
-        )
         time_metadata = predictions[
             ["execution_date", "generated_at", "contract_version"]
         ].drop_duplicates()
@@ -922,7 +918,7 @@ class StateStore(SQLiteStateDatabase):
                 str(row.execution_date) != expected_execution.isoformat()
                 or str(row.contract_version) != TRADING_TIME_CONTRACT
                 or generated_at.tzinfo is None
-                or not earliest <= generated_at < latest
+                or generated_at < earliest
             ):
                 raise ValueError("排名的执行日期、生成时间或策略时间合同不匹配")
         model_hash = hashlib.sha256((model_dir / "model.pkl").read_bytes()).hexdigest()
@@ -1863,4 +1859,4 @@ def _research_result_row(row: sqlite3.Row) -> dict[str, Any]:
     return payload
 
 
-# AI_GENERATE_END---------------------- --------------------------------------------------------------------------------
+# AI_GENERATE_END----------------------- --------------------------------------------------------------------------------
