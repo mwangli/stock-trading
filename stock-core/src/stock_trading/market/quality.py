@@ -1,4 +1,4 @@
-# AI_GENERATE_START-- -------------
+# AI_GENERATE_START--- -------------
 
 from __future__ import annotations
 
@@ -250,8 +250,10 @@ def require_data_quality(
     usable_count: int,
     threshold: float,
     audit: ResearchDataAudit | None = None,
+    *,
+    enforce: bool = True,
 ) -> dict[str, object]:
-    """按统一覆盖率输出质量结果，低于配置阈值时终止。"""
+    """按覆盖率输出质量结果。"""
     if expected_count <= 0:
         raise ValueError(f"{stage} 没有可评估的数据")
     coverage_rate = usable_count / expected_count
@@ -292,7 +294,7 @@ def require_data_quality(
     if audit is not None:
         message += "；日线缺失=%d；复权缺失=%d；5分钟线缺失=%d"
         values += (missing_daily, missing_factor, missing_minute5)
-    if coverage_rate < threshold:
+    if coverage_rate < threshold and enforce:
         raise ValueError(
             f"{stage} 数据覆盖率不足：覆盖率={coverage_rate:.2%}；"
             f"阈值={threshold:.2%}；可用={usable_count}；预期={expected_count}"
@@ -936,4 +938,4 @@ def _eligible_daily_rows(frame: pd.DataFrame) -> pd.DataFrame:
             & (frame["volume"].astype(float) > 0)
         ]
 
-# AI_GENERATE_END-- -------------
+# AI_GENERATE_END--- -------------

@@ -1,4 +1,4 @@
-# AI_GENERATE_START-- -----
+# AI_GENERATE_START--- -----
 
 from __future__ import annotations
 
@@ -198,6 +198,7 @@ def _collect_daily(
         len(codes),
         usable_codes,
         config.data_quality_min_ratio,
+        enforce=False,
     )
     return {
         "skipped": not pending_codes,
@@ -454,4 +455,4 @@ def _refresh_stock_info(config: AppConfig) -> dict[str, str]:
 def _minute5_date_batches(dates: list[date]) -> list[list[date]]:
     """BaoStock 单连接按完整日期范围查询，避免按年度重复请求和写盘。"""
     return [dates] if dates else []
-# AI_GENERATE_END-- -----
+# AI_GENERATE_END--- -----

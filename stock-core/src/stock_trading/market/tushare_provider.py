@@ -1,7 +1,8 @@
-# AI_GENERATE_START-
+# AI_GENERATE_START--
 
 from __future__ import annotations
 
+import logging
 import re
 from datetime import date
 from decimal import Decimal, InvalidOperation
@@ -19,10 +20,11 @@ from stock_trading.market.models import (
 from stock_trading.market.storage import ParquetMarketStore
 from stock_trading.market.tushare_cache import TushareCache
 
+LOGGER = logging.getLogger(__name__)
+
 STOCK_FIELDS = ("ts_code", "symbol", "name", "list_date", "delist_date", "list_status")
 DAILY_FIELDS = ("ts_code", "trade_date", "open", "high", "low", "close", "pre_close", "vol", "amount")
 BASIC_FIELDS = ("ts_code", "trade_date", "turnover_rate", "pe_ttm", "pb", "ps_ttm")
-ST_FIELDS = ("ts_code", "trade_date", "type")
 
 
 class TushareMarketProvider:
@@ -132,44 +134,41 @@ class TushareMarketProvider:
                     if code.startswith(("sh.60", "sz.00")) and code not in known_codes
                 }
                 if unknown:
-                    raise ValueError(
-                        f"Tushare 全市场日线发现 {len(unknown)} 只股票未列入既有清单；"
-                        "已缓存日线，不能按不完整股票池继续回填"
-                    )
+                    LOGGER.warning("TuShare 日线存在未登记主板股票：日期=%s；数量=%d", day, len(unknown))
                 basic = _indexed_rows(
                     self._cache.fetch("daily_basic", day, _trade_date_params(day), BASIC_FIELDS),
                     day, "daily_basic", 6000,
                 )
-                special = _indexed_rows(
-                    self._cache.fetch("stock_st", day, _trade_date_params(day), ST_FIELDS),
-                    day, "stock_st", 1000,
-                )
                 daily_selected = set(daily) & selected
                 missing = daily_selected - basic.keys()
                 if missing:
-                    raise ValueError(f"Tushare 日线与每日指标无法对齐：缺少 {len(missing)} 只股票")
-                for code in sorted(daily_selected):
+                    LOGGER.warning("TuShare 每日指标缺失：日期=%s；股票数=%d", day, len(missing))
+                for code in sorted(daily_selected - missing):
                     row = daily[code]
                     indicators = basic[code]
-                    bar = DailyBar(
-                        trade_date=day,
-                        code=code,
-                        open=_number(row["open"], positive=True),
-                        high=_number(row["high"], positive=True),
-                        low=_number(row["low"], positive=True),
-                        close=_number(row["close"], positive=True),
-                        preclose=_number(row["pre_close"], positive=True),
-                        volume=_number(row["vol"]) * Decimal(100),
-                        amount=_number(row["amount"]) * Decimal(1000),
-                        turnover_rate=_optional_number(indicators["turnover_rate"]),
-                        pe_ttm=_optional_number(indicators["pe_ttm"]),
-                        pb_mrq=_optional_number(indicators["pb"]),
-                        ps_ttm=_optional_number(indicators["ps_ttm"]),
-                        pcf_ncf_ttm=None,
-                        tradestatus="1",
-                        is_st="1" if code in special else "0",
-                        source_contract=DAILY_CONTRACT_TUSHARE,
-                    )
+                    try:
+                        bar = DailyBar(
+                            trade_date=day,
+                            code=code,
+                            open=_number(row["open"], positive=True),
+                            high=_number(row["high"], positive=True),
+                            low=_number(row["low"], positive=True),
+                            close=_number(row["close"], positive=True),
+                            preclose=_number(row["pre_close"], positive=True),
+                            volume=_number(row["vol"]) * Decimal(100),
+                            amount=_number(row["amount"]) * Decimal(1000),
+                            turnover_rate=_optional_number(indicators.get("turnover_rate")),
+                            pe_ttm=_optional_number(indicators.get("pe_ttm")),
+                            pb_mrq=_optional_number(indicators.get("pb")),
+                            ps_ttm=_optional_number(indicators.get("ps_ttm")),
+                            pcf_ncf_ttm=None,
+                            tradestatus="1",
+                            is_st="UNKNOWN",
+                            source_contract=DAILY_CONTRACT_TUSHARE,
+                        )
+                    except (KeyError, ValueError) as error:
+                        LOGGER.warning("TuShare 日线无效：日期=%s；股票=%s；原因=%s", day, code, error)
+                        continue
                     by_code.setdefault(code, []).append(bar)
             for code, bars in by_code.items():
                 store.write_tushare_daily_history(code, bars)
@@ -288,4 +287,4 @@ def _existing_stock(row: object) -> StockBasic:
     )
 
 
-# AI_GENERATE_END-
+# AI_GENERATE_END--

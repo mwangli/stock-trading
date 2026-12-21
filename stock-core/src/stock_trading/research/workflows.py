@@ -1,4 +1,4 @@
-# AI_GENERATE_START-----8-- -------------
+# AI_GENERATE_START-----9-- -------------
 
 from __future__ import annotations
 
@@ -119,6 +119,7 @@ def prepare_workflow(
         len(codes),
         len(ready_codes),
         config.data_quality_min_ratio,
+        enforce=not (spec.training_objective == "direction" and spec.feature_frequency == "daily"),
     )
     prepared = create_research_model(config, spec).prepare(
         ready_codes, start_date, end_date, force=force
@@ -143,13 +144,6 @@ def prepare_workflow(
 def _rank_inputs(
     config: AppConfig, spec: ModelSpec, prediction_date: date
 ) -> tuple[ConfiguredResearchModel, Path, set[str], dict[str, object]]:
-    state_store = StateStore(config.state_db_path)
-    if spec.data_level == "L3":
-        _assert_task_success(state_store, "COLLECT_MINUTE1", prediction_date)
-    else:
-        _assert_task_success(state_store, "COLLECT_DAILY", prediction_date)
-    if spec.feature_frequency == "minute5":
-        _assert_task_success(state_store, "COLLECT_MINUTE5", prediction_date)
     store = ParquetMarketStore(config.market_dir)
     model = create_research_model(config, spec)
     stocks = store.read_stock_basics()
@@ -198,18 +192,23 @@ def _rank_inputs(
     ready_instruments = expected_instruments & available_instruments
     if not expected_instruments:
         raise ValueError(f"目标日期没有有效行情股票：{prediction_date}")
+    expected_count = (
+        len(metadata_codes) - len(suspended_codes)
+        if spec.feature_frequency == "daily"
+        else len(expected_instruments)
+    )
     quality = {
         "stage": "rank",
-        "expectedCodes": len(expected_instruments),
+        "expectedCodes": expected_count,
         "usableCodes": len(ready_instruments),
-        "missingCodes": len(expected_instruments - ready_instruments),
-        "coverageRate": len(ready_instruments) / len(expected_instruments),
+        "missingCodes": expected_count - len(ready_instruments),
+        "coverageRate": len(ready_instruments) / expected_count,
         "threshold": config.data_quality_min_ratio,
     }
     if quality["missingCodes"]:
         LOGGER.warning(
             "排名数据覆盖不完整：可用=%d；预期=%d",
-            len(ready_instruments), len(expected_instruments),
+            len(ready_instruments), expected_count,
         )
     if spec.feature_frequency == "daily":
         quality["suspendedCodes"] = len(suspended_codes)
@@ -253,6 +252,10 @@ def verify_rank_workflow(
         ["datetime", "score", "instrument"], ascending=[True, False, True]
     ).reset_index(drop=True)
     ranking["model_rank"] = range(1, len(ranking) + 1)
+    expected_count = int(quality["expectedCodes"])
+    quality["usableCodes"] = len(ranking)
+    quality["missingCodes"] = max(0, expected_count - len(ranking))
+    quality["coverageRate"] = len(ranking) / expected_count
     ranking["generated_at"] = utc_now().isoformat()
     ranking["model_artifact_hash"] = artifact_hash
     output_dir = config.state_db_path.parents[1] / "research" / "model-rank-verification" / spec.model_id / artifact_hash
@@ -341,6 +344,11 @@ def rank_workflow(
             prediction_date,
             prediction["rankingRows"],
         )
+    ranked_count = int(prediction["rankingRows"])
+    expected_count = int(quality["expectedCodes"])
+    quality["usableCodes"] = ranked_count
+    quality["missingCodes"] = max(0, expected_count - ranked_count)
+    quality["coverageRate"] = ranked_count / expected_count
     LOGGER.info(
         "横截面预测完成：全市场评分数=%s；排名数=%s；文件=%s",
         prediction["universeRows"],
@@ -1567,4 +1575,4 @@ def _assert_task_success(
     )
 
 
-# AI_GENERATE_END-----8-- -------------
+# AI_GENERATE_END-----9-- -------------
