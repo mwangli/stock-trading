@@ -1,4 +1,4 @@
-# AI_GENERATE_START --------------
+# AI_GENERATE_START ---------------
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass
@@ -8,9 +8,13 @@ from zoneinfo import ZoneInfo
 
 SHANGHAI = ZoneInfo("Asia/Shanghai")
 STOCK_CONTRACT_BAOSTOCK = "baostock-stock-basic-v1"
+STOCK_CONTRACT_TUSHARE = "tushare-stock-basic-v1"
 DAILY_CONTRACT_BAOSTOCK = "baostock-daily-v1"
+DAILY_CONTRACT_TUSHARE = "tushare-daily-v1"
 BASIC_CONTRACT_BAOSTOCK = "baostock-daily-derived-basic-v1"
+BASIC_CONTRACT_TUSHARE = "tushare-daily-derived-basic-v1"
 FACTOR_CONTRACT_BAOSTOCK = "baostock-daily-derived-adjust-v1"
+FACTOR_CONTRACT_TUSHARE = "tushare-daily-derived-adjust-v1"
 
 
 def _decimal(value: str) -> Decimal:
@@ -248,4 +252,4 @@ def _market_category(code: str) -> str:
     if code.startswith("bj."):
         return "北交所"
     return ""
-# AI_GENERATE_END --------------
+# AI_GENERATE_END ---------------

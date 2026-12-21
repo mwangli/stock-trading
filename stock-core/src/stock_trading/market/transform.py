@@ -1,4 +1,4 @@
-# AI_GENERATE_START- -
+# AI_GENERATE_START- --
 from __future__ import annotations
 
 from collections.abc import Mapping
@@ -11,7 +11,16 @@ import numpy as np
 import pandas as pd
 
 from stock_trading.config import BUY_END, BUY_START, SELL_END, SELL_START, WINDOW_CONTRACT
-from stock_trading.market.models import BASIC_CONTRACT_BAOSTOCK, FACTOR_CONTRACT_BAOSTOCK, CumulativeAdjustmentFactor, DailyBasic
+from stock_trading.market.models import (
+    BASIC_CONTRACT_BAOSTOCK,
+    BASIC_CONTRACT_TUSHARE,
+    DAILY_CONTRACT_BAOSTOCK,
+    DAILY_CONTRACT_TUSHARE,
+    FACTOR_CONTRACT_BAOSTOCK,
+    FACTOR_CONTRACT_TUSHARE,
+    CumulativeAdjustmentFactor,
+    DailyBasic,
+)
 from stock_trading.utils.logging_utils import set_log_context, should_log_progress
 
 if TYPE_CHECKING:
@@ -626,6 +635,9 @@ def _derive_factors(
     previous_close: Decimal | None = None
     factors: list[CumulativeAdjustmentFactor] = []
     for row in ordered.itertuples(index=False):
+        source = str(row.source_contract)
+        if source not in {DAILY_CONTRACT_BAOSTOCK, DAILY_CONTRACT_TUSHARE}:
+            raise ValueError(f"不支持的日线来源：{code}")
         close = Decimal(str(row.close))
         preclose = Decimal(str(row.preclose))
         if previous_close is not None and preclose > 0:
@@ -635,7 +647,10 @@ def _derive_factors(
                 code=code,
                 operate_date=pd.Timestamp(row.trade_date).date(),
                 cumulative_factor=cumulative,
-                factor_contract=FACTOR_CONTRACT_BAOSTOCK,
+                factor_contract=(
+                    FACTOR_CONTRACT_TUSHARE if source == DAILY_CONTRACT_TUSHARE
+                    else FACTOR_CONTRACT_BAOSTOCK
+                ),
             )
         )
         previous_close = close
@@ -663,6 +678,9 @@ def _derive_basics(
     selected = ordered[dates.between(start_date, end_date)]
     values: list[DailyBasic] = []
     for row in selected.itertuples(index=False):
+        source = str(row.source_contract)
+        if source not in {DAILY_CONTRACT_BAOSTOCK, DAILY_CONTRACT_TUSHARE}:
+            raise ValueError(f"不支持的日线来源：{code}")
         turnover = _decimal_or_none(row.turnover_rate)
         close = _decimal_or_none(row.close)
         row_volume = _decimal_or_none(row.volume)
@@ -685,7 +703,10 @@ def _derive_basics(
                 pb_mrq=_decimal_or_none(row.pb_mrq),
                 ps_ttm=_decimal_or_none(row.ps_ttm),
                 pcf_ncf_ttm=_decimal_or_none(row.pcf_ncf_ttm),
-                source_contract=BASIC_CONTRACT_BAOSTOCK,
+                source_contract=(
+                    BASIC_CONTRACT_TUSHARE if source == DAILY_CONTRACT_TUSHARE
+                    else BASIC_CONTRACT_BAOSTOCK
+                ),
             )
         )
     return values
@@ -695,4 +716,4 @@ def _decimal_or_none(value: object) -> Decimal | None:
     if value is None or pd.isna(value):
         return None
     return Decimal(str(value))
-# AI_GENERATE_END- -
+# AI_GENERATE_END- --

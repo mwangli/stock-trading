@@ -1,4 +1,4 @@
-# AI_GENERATE_START----
+# AI_GENERATE_START-----
 from __future__ import annotations
 
 from dataclasses import dataclass, field
@@ -13,8 +13,11 @@ import pyarrow.parquet as pq
 from stock_trading.config import WINDOW_CONTRACT
 from stock_trading.market.models import (
     BASIC_CONTRACT_BAOSTOCK,
+    BASIC_CONTRACT_TUSHARE,
     DAILY_CONTRACT_BAOSTOCK,
+    DAILY_CONTRACT_TUSHARE,
     FACTOR_CONTRACT_BAOSTOCK,
+    FACTOR_CONTRACT_TUSHARE,
     CumulativeAdjustmentFactor,
     DailyBasic,
     DailyBar,
@@ -217,6 +220,21 @@ class ParquetMarketStore:
         target = self._root / "stock" / "stocks.parquet"
         return self._write(target, [stock.as_record() for stock in stocks])
 
+    def write_tushare_stock_basics(self, stocks: list[StockBasic]) -> Path:
+        target = self._root / "stock" / "stocks.parquet"
+        if not target.is_file():
+            raise ValueError("缺少既有股票清单，不能覆盖历史股票池")
+        existing = _read_parquet_file(target)
+        records = [stock.as_record() for stock in stocks]
+        incoming_codes = [str(record["code"]) for record in records]
+        if not records or len(set(incoming_codes)) != len(incoming_codes):
+            raise ValueError("股票清单为空或包含重复证券")
+        if "code" not in existing or not set(existing["code"].astype(str)).issubset(incoming_codes):
+            raise ValueError("新股票清单缺少既有证券，拒绝覆盖")
+        backup = target.parent / "snapshots" / f"stocks-{uuid4().hex}.parquet"
+        self._write_frame(backup, existing)
+        return self._write(target, records)
+
     def read_stock_basics(self) -> pd.DataFrame:
         """读取股票基础信息快照。"""
         target = self._root / "stock" / "stocks.parquet"
@@ -238,11 +256,32 @@ class ParquetMarketStore:
                 else set()
             )
             if existing_contracts != {DAILY_CONTRACT_BAOSTOCK}:
-                return self._write(target, records)
+                raise ValueError(f"既有日线来源不一致，拒绝覆盖：{code}")
             return self._merge_history(
                 target, records, "trade_date", existing=existing
             )
         return self._merge_history(target, records, "trade_date")
+
+    def write_tushare_daily_history(self, code: str, bars: list[DailyBar]) -> Path:
+        if not bars or any(bar.code != code or bar.source_contract != DAILY_CONTRACT_TUSHARE for bar in bars):
+            raise ValueError("Tushare 日线数据为空或证券来源不一致")
+        target = self._root / "daily" / f"code={code}" / "bars.parquet"
+        records = [_without(bar.as_record(), "code") for bar in bars]
+        if not target.is_file():
+            return self._merge_history(target, records, "trade_date")
+        existing = _read_parquet_file(target)
+        if "trade_date" not in existing or "source_contract" not in existing:
+            raise ValueError(f"既有日线合同无效，拒绝覆盖：{code}")
+        contracts = set(existing["source_contract"].dropna().astype(str))
+        if existing["source_contract"].isna().any() or not contracts.issubset(
+            {DAILY_CONTRACT_BAOSTOCK, DAILY_CONTRACT_TUSHARE}
+        ):
+            raise ValueError(f"既有日线来源未知，拒绝覆盖：{code}")
+        existing_dates = set(pd.to_datetime(existing["trade_date"], errors="raise").dt.strftime("%Y-%m-%d"))
+        new_records = [record for record in records if record["trade_date"] not in existing_dates]
+        if not new_records:
+            return target
+        return self._merge_history(target, new_records, "trade_date", existing=existing)
 
     def write_basic_history(
         self, code: str, values: list[DailyBasic]
@@ -251,11 +290,15 @@ class ParquetMarketStore:
             self._derived_root / "basic" / f"code={code}" / "indicators.parquet"
         )
         records = [_without(value.as_record(), "code") for value in values]
+        contracts = {str(record["source_contract"]) for record in records}
+        allowed = {BASIC_CONTRACT_BAOSTOCK, BASIC_CONTRACT_TUSHARE}
+        if not contracts or not contracts.issubset(allowed):
+            raise ValueError(f"基础指标来源合同无效：{code}")
         if target.is_file():
             existing = _read_parquet_file(target)
-            contracts = set(existing.get("source_contract", pd.Series(dtype=str)))
-            if contracts != {BASIC_CONTRACT_BAOSTOCK}:
-                return self._write(target, records)
+            existing_contracts = set(existing.get("source_contract", pd.Series(dtype=str)))
+            if not existing_contracts or not existing_contracts.issubset(allowed):
+                raise ValueError(f"既有基础指标来源不一致，拒绝覆盖：{code}")
             return self._merge_history(
                 target, records, "trade_date", existing=existing
             )
@@ -290,7 +333,7 @@ class ParquetMarketStore:
         frame["trade_date"] = pd.to_datetime(frame["trade_date"], errors="raise")
         if "source_contract" not in frame:
             return frame.iloc[0:0].copy()
-        frame = frame[frame["source_contract"].eq(BASIC_CONTRACT_BAOSTOCK)]
+        frame = frame[frame["source_contract"].isin({BASIC_CONTRACT_BAOSTOCK, BASIC_CONTRACT_TUSHARE})]
         dates = frame["trade_date"].dt.date
         frame = frame[dates.between(start_date, end_date)]
         return (
@@ -311,7 +354,8 @@ class ParquetMarketStore:
         )
         records = [_without(factor.as_record(), "code") for factor in factors]
         contracts = {str(record["factor_contract"]) for record in records}
-        if contracts != {FACTOR_CONTRACT_BAOSTOCK}:
+        allowed = {FACTOR_CONTRACT_BAOSTOCK, FACTOR_CONTRACT_TUSHARE}
+        if not contracts or not contracts.issubset(allowed):
             raise ValueError(f"复权因子来源合同无效：{code}")
         if target.is_file():
             existing = _read_parquet_file(target)
@@ -320,8 +364,8 @@ class ParquetMarketStore:
                 if "factor_contract" in existing
                 else set()
             )
-            if existing_contracts != contracts:
-                return self._write(target, records)
+            if not existing_contracts or not existing_contracts.issubset(allowed) or existing["factor_contract"].isna().any():
+                raise ValueError(f"既有复权因子来源不一致，拒绝覆盖：{code}")
             return self._merge_history(
                 target, records, "operate_date", existing=existing
             )
@@ -894,4 +938,4 @@ def _normalize_minute1_frame(frame: pd.DataFrame, code: str) -> pd.DataFrame:
     for field in ("bar_start", "bar_end"):
         normalized[field] = pd.to_datetime(normalized[field], utc=True).dt.tz_convert("Asia/Shanghai")
     return normalized.drop_duplicates(subset=["bar_end"], keep="last").sort_values("bar_end").reset_index(drop=True)
-# AI_GENERATE_END----
+# AI_GENERATE_END-----

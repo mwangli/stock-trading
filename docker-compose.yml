@@ -71,6 +71,7 @@ services:
       TZ: Asia/Shanghai
     volumes:
       - ${STOCK_DATA_DIR:-./data}:/runtime/data
+      - ${STOCK_TUSHARE_CACHE_DIR:-./.tmp/TuShareCache}:/runtime/.tmp/TuShareCache
     networks: [core, market]
     mem_limit: ${STOCK_CORE_MEMORY:-4g}
     stop_grace_period: 90s

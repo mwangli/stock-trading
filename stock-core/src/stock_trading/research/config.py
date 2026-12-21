@@ -1,4 +1,4 @@
-# AI_GENERATE_START-----6----------- ----------
+# AI_GENERATE_START-----6----------- -----------
 
 from __future__ import annotations
 
@@ -70,6 +70,32 @@ class ModelSpec:
     @property
     def label_description(self) -> str:
         return self.training_label_contract or self.strategy.label_contract
+
+
+@dataclass(frozen=True)
+class PredictionModelSpec:
+    model_id: str
+    dataset_id: str
+    data_level: str
+    feature_frequency: str
+    feature_contract: str
+    target_contract: str
+
+    def prepared_dir(self, root: Path) -> Path:
+        return root / self.dataset_id
+
+    def model_dir(self, root: Path) -> Path:
+        return root / self.model_id
+
+
+L1_TUSHARE_DIRECTION_PREDICTION = PredictionModelSpec(
+    model_id="L1_daily_TushareDirection",
+    dataset_id="L1_daily_tushare_direction",
+    data_level="L1",
+    feature_frequency="daily",
+    feature_contract="alpha158-daily-basic-no-pcf-v1",
+    target_contract="next-trading-day-close-direction-v1",
+)
 
 
 L1_STRATEGY = StrategySpec(
@@ -385,4 +411,4 @@ def expected_qlib_contract(spec: ModelSpec) -> str:
     return f"{QLIB_CONTRACT_VERSION}:{spec.dataset_id}:{strategy_contract_hash(spec)}"
 
 
-# AI_GENERATE_END-----6----------- ----------
+# AI_GENERATE_END-----6----------- -----------

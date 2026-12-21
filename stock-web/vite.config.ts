@@ -32,6 +32,9 @@ export default defineConfig(() => {
       chunkSizeWarningLimit: 600,
     },
     server: {
+      host: '127.0.0.1',
+      port: 5174,
+      strictPort: true,
       fs: { allow: [repositoryRoot] },
       proxy: {
         '/api': {
@@ -39,7 +42,7 @@ export default defineConfig(() => {
           changeOrigin: true,
           configure: (proxy) => {
             proxy.on('proxyReq', (proxyRequest, incomingRequest) => {
-              const host = incomingRequest.headers.host ?? 'localhost:5173';
+              const host = incomingRequest.headers.host ?? 'localhost:5174';
               proxyRequest.setHeader('X-Forwarded-Host', host);
               proxyRequest.setHeader('X-Forwarded-Proto', 'http');
               proxyRequest.setHeader('X-Forwarded-Port', new URL(`http://${host}`).port || '80');

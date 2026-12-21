@@ -1,4 +1,4 @@
-# AI_GENERATE_START------------------------- --------------------------------------------
+# AI_GENERATE_START------------------------- ----------------------------------------------
 
 from __future__ import annotations
 
@@ -18,6 +18,7 @@ from stock_trading.market.domain import shift_trade_date
 from stock_trading.research.config import (
     MIN_QLIB_TRADING_DAYS,
     ModelSpec,
+    PredictionModelSpec,
     RANKING_CONTRACT_VERSION,
     expected_label_contract,
     expected_qlib_contract,
@@ -122,6 +123,219 @@ class ModelSegments:
             < self.test_start <= self.test_end
         ):
             raise ValueError("模型数据区间必须有序且互不重叠")
+
+
+def _prediction_data_contract(spec: PredictionModelSpec, qlib_dir: Path) -> pd.DatetimeIndex:
+    from stock_trading.research.dataset import prediction_basic_features
+
+    if spec.data_level != "L1" or spec.feature_frequency != "daily":
+        raise ValueError("方向预测只支持 L1 日线")
+    if spec.target_contract != "next-trading-day-close-direction-v1":
+        raise ValueError("方向预测目标合同不匹配")
+    prediction_basic_features(spec.feature_contract)
+    if qlib_dir.name != spec.dataset_id:
+        raise ValueError("预测数据集目录与模型合同不一致")
+    contract = f"prediction-v1:{spec.dataset_id}:{spec.feature_contract}:{spec.target_contract}"
+    if (qlib_dir / ".contract-version").read_text(encoding="ascii").strip() != contract:
+        raise ValueError("预测数据集合同不一致")
+    calendar = pd.DatetimeIndex(pd.to_datetime(
+        (qlib_dir / "calendars" / "day.txt").read_text(encoding="utf-8").splitlines(), errors="raise"
+    ))
+    if calendar.empty or not calendar.is_monotonic_increasing or calendar.has_duplicates:
+        raise ValueError("预测数据集交易日历无效")
+    return calendar
+
+
+def _prediction_direction_features(
+    spec: PredictionModelSpec, qlib_dir: Path, start: date, end: date, *, include_label: bool,
+) -> tuple[pd.DataFrame, pd.Series | None]:
+    import qlib
+    from qlib.constant import REG_CN
+    from qlib.contrib.data.loader import Alpha158DL
+    from qlib.data import D
+    from stock_trading.market.domain import normalize_instrument
+    from stock_trading.research.candidate_data import _retain_signal_features
+    from stock_trading.research.dataset import prediction_basic_features
+
+    fields, names = Alpha158DL.get_feature_config()
+    fields.extend(f"${field}" for field in prediction_basic_features(spec.feature_contract))
+    names.extend(field.upper() for field in prediction_basic_features(spec.feature_contract))
+    if len(set(names)) != len(names):
+        raise ValueError("预测特征名称重复")
+    qlib.init(provider_uri=str(qlib_dir), region=REG_CN, kernels=1, expression_cache=None, dataset_cache=None)
+    expressions = fields + ["$close"] + (["$label"] if include_label else [])
+    frame = D.features(D.instruments(market="all"), expressions, start_time=start, end_time=end, freq="day", disk_cache=0)
+    frame.columns = names + ["__signal_close"] + (["__label"] if include_label else [])
+    features = _retain_signal_features(frame, names).replace([np.inf, -np.inf], np.nan)
+    if features.index.has_duplicates:
+        raise ValueError("预测特征包含重复日期和证券")
+    labels = None
+    if include_label:
+        labels = frame["__label"].copy().reorder_levels(["datetime", "instrument"])
+        labels.index = pd.MultiIndex.from_arrays(
+            [pd.to_datetime(labels.index.get_level_values("datetime")),
+             labels.index.get_level_values("instrument").map(normalize_instrument)],
+            names=["datetime", "instrument"],
+        )
+        if labels.index.has_duplicates:
+            raise ValueError("预测标签包含重复日期和证券")
+        labels = pd.to_numeric(labels.reindex(features.index), errors="coerce")
+    return features, labels
+
+
+def _direction_rankings(features: pd.DataFrame, pipeline, model_id: str, artifact_hash: str) -> pd.DataFrame:
+    available = features.notna().any(axis=1)
+    features = features.loc[available]
+    if features.empty:
+        raise ValueError("预测区间没有可评分特征")
+    probability = pipeline.predict_proba(features)[:, list(pipeline.classes_).index(1)]
+    if not np.isfinite(probability).all() or ((probability < 0) | (probability > 1)).any():
+        raise ValueError("模型得分无效")
+    result = pd.DataFrame({"score": probability}, index=features.index).reset_index()
+    result = result.sort_values(["datetime", "score", "instrument"], ascending=[True, False, True]).reset_index(drop=True)
+    result["model_rank"] = result.groupby("datetime", sort=False).cumcount() + 1
+    result["model_id"] = model_id
+    result["model_artifact_hash"] = artifact_hash
+    result["generated_at"] = datetime.now(UTC).isoformat()
+    return result
+
+
+def train_direction_prediction(
+    spec: PredictionModelSpec, qlib_dir: Path, artifact_dir: Path, segments: ModelSegments,
+) -> dict[str, object]:
+    import hashlib
+    import tempfile
+    import warnings
+    from stock_trading.runtime.jobs import execution_lock
+    from sklearn.exceptions import ConvergenceWarning
+    from sklearn.impute import SimpleImputer
+    from sklearn.linear_model import LogisticRegression
+    from sklearn.pipeline import make_pipeline
+    from sklearn.preprocessing import StandardScaler
+
+    qlib_dir, artifact_dir = Path(qlib_dir), Path(artifact_dir)
+    calendar = _prediction_data_contract(spec, qlib_dir)
+    if artifact_dir.name != spec.model_id or artifact_dir.exists():
+        raise ValueError("独立模型目录名称不匹配或已存在")
+    boundaries = (segments.train_start, segments.train_end, segments.valid_start,
+                  segments.valid_end, segments.test_start, segments.test_end)
+    positions = [calendar.get_indexer([pd.Timestamp(value)])[0] for value in boundaries]
+    if any(position < 0 for position in positions):
+        raise ValueError("训练、验证和测试边界必须为数据集交易日")
+    if positions[1] + 1 >= positions[2] or positions[3] + 1 >= positions[4] or positions[5] + 1 >= len(calendar):
+        raise ValueError("次日标签跨越数据分段或尚未成熟")
+    features, labels = _prediction_direction_features(spec, qlib_dir, segments.train_start, segments.test_end, include_label=True)
+    if labels is None or features.empty:
+        raise ValueError("方向模型训练特征或标签为空")
+    feature_names = list(features.columns)
+    sample_dates = features.index.get_level_values("datetime")
+    sample_available = features.notna().any(axis=1)
+    valid_label = labels.isin([0.0, 1.0]) & sample_available
+    masks = {
+        "train": valid_label & (sample_dates >= pd.Timestamp(segments.train_start)) & (sample_dates <= pd.Timestamp(segments.train_end)),
+        "valid": valid_label & (sample_dates >= pd.Timestamp(segments.valid_start)) & (sample_dates <= pd.Timestamp(segments.valid_end)),
+        "test": valid_label & (sample_dates >= pd.Timestamp(segments.test_start)) & (sample_dates <= pd.Timestamp(segments.test_end)),
+    }
+    if any(not mask.any() for mask in masks.values()) or labels[masks["train"]].nunique() != 2:
+        raise ValueError("方向模型分段样本不足或训练标签未包含两个类别")
+    pipeline = make_pipeline(SimpleImputer(strategy="median", keep_empty_features=True), StandardScaler(),
+                             LogisticRegression(C=1, max_iter=1000, random_state=20261030))
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", ConvergenceWarning)
+        pipeline.fit(features.loc[masks["train"], feature_names], labels[masks["train"]].astype(int))
+    if set(pipeline.classes_) != {0, 1}:
+        raise ValueError("方向模型类别不完整")
+    model = {"model_type": "research_linear_raw_rank", "pipeline": pipeline, "feature_names": feature_names,
+             "feature_contract": spec.feature_contract, "target_contract": spec.target_contract,
+             "model_id": spec.model_id, "dataset_id": spec.dataset_id}
+    artifact_dir.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix=".prediction-training-", dir=artifact_dir.parent) as temporary:
+        staging = Path(temporary) / spec.model_id
+        staging.mkdir()
+        with (staging / "model.pkl").open("xb") as stream:
+            pickle.dump(model, stream, protocol=pickle.HIGHEST_PROTOCOL)
+        with (staging / "model.pkl").open("rb") as stream:
+            artifact_hash = hashlib.file_digest(stream, "sha256").hexdigest()
+        test_period = (sample_dates >= pd.Timestamp(segments.test_start)) & (sample_dates <= pd.Timestamp(segments.test_end))
+        test_predictions = _direction_rankings(features.loc[test_period & sample_available, feature_names], pipeline, spec.model_id, artifact_hash)
+        label_frame = labels.loc[test_period].rename("label").reset_index()
+        test_predictions = test_predictions.merge(label_frame, on=["datetime", "instrument"], how="left", validate="one_to_one")
+        test_predictions.to_parquet(staging / "test_predictions.parquet", index=False)
+        split = {name: getattr(segments, name).isoformat() for name in
+                 ("train_start", "train_end", "valid_start", "valid_end", "test_start", "test_end")}
+        metrics = {
+            "modelId": spec.model_id, "datasetId": spec.dataset_id, "algorithm": "LogisticRegression",
+            "model": "LogisticRegression", "featureSet": spec.feature_contract,
+            "trainingObjective": "direction", "featureContract": spec.feature_contract,
+            "targetContract": spec.target_contract, "featureNames": feature_names, "segments": split,
+            "trainRows": int(masks["train"].sum()), "validRows": int(masks["valid"].sum()),
+            "testRows": int(masks["test"].sum()), "positiveClass": 1, "modelArtifactHash": artifact_hash,
+            "trainedAt": datetime.now(UTC).isoformat(),
+            "scoreSemantics": "uncalibrated positive-class probability",
+        }
+        (staging / "metrics.json").write_text(json.dumps(metrics, ensure_ascii=False, indent=2, allow_nan=False) + "\n", encoding="utf-8")
+        manifest = {"modelId": spec.model_id, "datasetId": spec.dataset_id, "featureContract": spec.feature_contract,
+                    "targetContract": spec.target_contract, "featureNames": feature_names, "segments": split,
+                    "modelArtifactHash": artifact_hash, "parameters": {"C": 1, "max_iter": 1000, "random_state": 20261030}}
+        (staging / "model_manifest.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=2, allow_nan=False) + "\n", encoding="utf-8")
+        from stock_trading.research.artifacts import validate_model_artifacts
+
+        validate_model_artifacts(staging, spec)
+        with execution_lock(artifact_dir.parent / f".{spec.model_id}.lock", wait=True):
+            if artifact_dir.exists():
+                raise ValueError("独立模型目录已存在，拒绝覆盖")
+            staging.rename(artifact_dir)
+    return metrics
+
+
+def predict_direction_model(
+    spec: PredictionModelSpec, qlib_dir: Path, model_dir: Path, prediction_date: date,
+    expected_instruments: set[str],
+) -> pd.DataFrame:
+    import hashlib
+
+    qlib_dir, model_dir = Path(qlib_dir), Path(model_dir)
+    calendar = _prediction_data_contract(spec, qlib_dir)
+    if pd.Timestamp(prediction_date) not in calendar or model_dir.name != spec.model_id:
+        raise ValueError("预测日期或模型目录不匹配")
+    metrics = json.loads((model_dir / "metrics.json").read_text(encoding="utf-8"))
+    if (metrics.get("modelId") != spec.model_id or metrics.get("datasetId") != spec.dataset_id
+            or metrics.get("featureContract") != spec.feature_contract or metrics.get("targetContract") != spec.target_contract):
+        raise ValueError("模型预测合同不一致")
+    test_end = pd.Timestamp(metrics["segments"]["test_end"])
+    trained_at = datetime.fromisoformat(metrics["trainedAt"])
+    if trained_at.tzinfo is None or trained_at > datetime.now(UTC):
+        raise ValueError("模型训练完成时间无效")
+    from zoneinfo import ZoneInfo
+
+    if prediction_date < trained_at.astimezone(ZoneInfo("Asia/Shanghai")).date():
+        raise ValueError("不能使用生成时间晚于预测日期的模型")
+    test_end_position = calendar.get_indexer([test_end])[0]
+    prediction_position = calendar.get_indexer([pd.Timestamp(prediction_date)])[0]
+    if test_end_position < 0 or prediction_position <= test_end_position + 1:
+        raise ValueError("预测日期必须晚于测试标签成熟日期")
+    with (model_dir / "model.pkl").open("rb") as stream:
+        content = stream.read()
+    artifact_hash = hashlib.sha256(content).hexdigest()
+    if artifact_hash != metrics.get("modelArtifactHash"):
+        raise ValueError("模型文件哈希不一致")
+    model = pickle.loads(content)
+    if (not isinstance(model, dict) or model.get("model_type") != "research_linear_raw_rank"
+            or model.get("model_id") != spec.model_id or model.get("dataset_id") != spec.dataset_id
+            or model.get("feature_contract") != spec.feature_contract or model.get("target_contract") != spec.target_contract
+            or model.get("feature_names") != metrics.get("featureNames")):
+        raise ValueError("模型文件与预测合同不一致")
+    features, _ = _prediction_direction_features(spec, qlib_dir, prediction_date, prediction_date, include_label=False)
+    names = model["feature_names"]
+    if list(features.columns) != names:
+        raise ValueError("模型推理特征与训练特征不一致")
+    from stock_trading.market.domain import normalize_instrument
+
+    expected = {normalize_instrument(code) for code in expected_instruments}
+    scored = set(features.loc[features.notna().any(axis=1)].index.get_level_values("instrument"))
+    if not expected or scored != expected:
+        raise ValueError("预测特征未覆盖完整股票范围，不能生成排名")
+    return _direction_rankings(features.loc[:, names], model["pipeline"], spec.model_id, artifact_hash)
 
 
 def train_configured_model(
@@ -1164,4 +1378,4 @@ def walk_forward_model_segments(
     return tuple(windows)
 
 
-# AI_GENERATE_END------------------------- --------------------------------------------
+# AI_GENERATE_END------------------------- ----------------------------------------------

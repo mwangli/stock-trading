@@ -1,4 +1,4 @@
-# AI_GENERATE_START---2 -----
+# AI_GENERATE_START---2 -------
 
 from __future__ import annotations
 
@@ -36,6 +36,49 @@ def _safe_name(name: str) -> PurePosixPath:
     return path
 
 
+def _inspect_prediction_package(
+    archive: zipfile.ZipFile, names: list[str], manifest_name: str, manifest: dict[str, Any]
+) -> dict[str, Any]:
+    from stock_trading.research.config import L1_TUSHARE_DIRECTION_PREDICTION
+    from stock_trading.state.deployment import _PREDICTION_DEPENDENCIES, _PREDICTION_FILES
+
+    spec = L1_TUSHARE_DIRECTION_PREDICTION
+    if set(manifest) != {
+        "version", "modelId", "datasetId", "featureContract", "targetContract",
+        "modelArtifactHash", "dependencies", "files",
+    }:
+        raise ValueError("预测模型包清单字段无效")
+    if (manifest["modelId"] != spec.model_id or manifest["datasetId"] != spec.dataset_id
+            or manifest["featureContract"] != spec.feature_contract
+            or manifest["targetContract"] != spec.target_contract):
+        raise ValueError("预测模型包合同不匹配")
+    prefix = f"models/trained/{spec.model_id}/"
+    if manifest_name != prefix + "deployment_manifest.json":
+        raise ValueError("模型包目录与模型配置不一致")
+    files = manifest["files"]
+    dependencies = manifest["dependencies"]
+    if not isinstance(files, dict) or set(files) != {prefix + name for name in _PREDICTION_FILES}:
+        raise ValueError("预测模型包文件清单不完整")
+    if set(names) != set(files) | {manifest_name}:
+        raise ValueError("模型包文件与交付清单不一致")
+    if (not isinstance(dependencies, dict) or set(dependencies) != set(_PREDICTION_DEPENDENCIES)
+            or any(not isinstance(value, str) or not value for value in dependencies.values())):
+        raise ValueError("预测模型运行依赖清单不完整")
+    if (not isinstance(manifest["modelArtifactHash"], str)
+            or not re.fullmatch(r"[0-9a-f]{64}", manifest["modelArtifactHash"])):
+        raise ValueError("预测模型制品哈希无效")
+    for name, expected in files.items():
+        _safe_name(name)
+        if not isinstance(expected, str) or not re.fullmatch(r"[0-9a-f]{64}", expected):
+            raise ValueError("预测模型包文件哈希无效")
+        with archive.open(name) as source:
+            if _digest(source) != expected:
+                raise ValueError("模型包文件哈希不一致")
+    if files[prefix + "model.pkl"] != manifest["modelArtifactHash"]:
+        raise ValueError("模型制品哈希与文件清单不一致")
+    return manifest
+
+
 def inspect_package(path: Path) -> dict[str, Any]:
     from stock_trading.research.config import resolve_model_spec
 
@@ -54,6 +97,8 @@ def inspect_package(path: Path) -> dict[str, Any]:
         if len(manifests) != 1 or archive.getinfo(manifests[0]).file_size > 2 * 1024 * 1024:
             raise ValueError("模型包必须包含唯一交付清单")
         manifest = json.loads(archive.read(manifests[0]))
+        if isinstance(manifest, dict) and manifest.get("version") == "model-deployment-v4":
+            return _inspect_prediction_package(archive, names, manifests[0], manifest)
         if not isinstance(manifest, dict) or manifest.get("version") not in {"model-deployment-v2", "model-deployment-v3"}:
             raise ValueError("不支持的模型包格式")
         spec = resolve_model_spec(manifest.get("modelId", ""))
@@ -143,6 +188,72 @@ def export_package(config: AppConfig) -> dict[str, Any]:
             "modelArtifactHash": package["manifest"]["modelArtifactHash"]}
 
 
+def _import_prediction_package(config: AppConfig, archive_path: Path, package_id: str, manifest: dict[str, Any]) -> dict[str, Any]:
+    from stock_trading.research.config import L1_TUSHARE_DIRECTION_PREDICTION
+    from stock_trading.state.deployment import _validate_prediction_contents
+    from stock_trading.state.store import StateStore
+
+    spec = L1_TUSHARE_DIRECTION_PREDICTION
+    for name, expected in manifest["dependencies"].items():
+        try:
+            actual = version(name)
+        except PackageNotFoundError:
+            raise ValueError(f"缺少模型运行依赖：{name}") from None
+        if actual != expected:
+            raise ValueError(f"模型运行依赖版本不匹配：{name}")
+    home = config.state_db_path.parents[2]
+    release = home / "data/releases" / package_id
+    temporary_root = home / ".tmp"
+    temporary_root.mkdir(parents=True, exist_ok=True)
+    if not release.exists():
+        with tempfile.TemporaryDirectory(prefix="model-import-", dir=temporary_root) as temporary:
+            staging = Path(temporary) / "release"
+            staging.mkdir()
+            with zipfile.ZipFile(archive_path) as archive:
+                for item in archive.infolist():
+                    destination = staging.joinpath(*_safe_name(item.filename).parts)
+                    destination.parent.mkdir(parents=True, exist_ok=True)
+                    with archive.open(item) as source, destination.open("wb") as target:
+                        shutil.copyfileobj(source, target)
+            metrics = _validate_prediction_contents(staging / "models/trained" / spec.model_id, spec)
+            if metrics["modelArtifactHash"] != manifest["modelArtifactHash"]:
+                raise ValueError("预测模型制品哈希与清单不一致")
+            _publish(staging, release)
+    for name, expected in manifest["files"].items():
+        with release.joinpath(*_safe_name(name).parts).open("rb") as stream:
+            if _digest(stream) != expected:
+                raise ValueError("已发布模型包文件哈希不一致")
+    model_dir = release / "models/trained" / spec.model_id
+    metrics = _validate_prediction_contents(model_dir, spec)
+    if metrics["modelArtifactHash"] != manifest["modelArtifactHash"]:
+        raise ValueError("预测模型制品哈希与清单不一致")
+    state = StateStore(config.state_db_path)
+    state.initialize()
+    with state._connect() as connection:
+        existing = connection.execute(
+            "SELECT id, model_id, status, artifact_path FROM model_version WHERE artifact_hash = ?",
+            (manifest["modelArtifactHash"],),
+        ).fetchone()
+        if existing is not None:
+            if existing["model_id"] != spec.model_id:
+                raise ValueError("相同模型哈希已登记为其他模型 ID")
+            existing_path = Path(existing["artifact_path"]).resolve()
+            if not existing_path.is_relative_to((home / "data").resolve()) or not existing_path.is_file():
+                raise ValueError("已登记模型制品路径不可用，不能确认重复导入状态")
+            with existing_path.open("rb") as source:
+                if _digest(source) != manifest["modelArtifactHash"]:
+                    raise ValueError("已登记模型制品哈希不匹配，不能确认重复导入状态")
+            model_version_id = int(existing["id"])
+            status = existing["status"]
+        else:
+            model_version_id = state._upsert_model(
+                connection, model_dir, metrics, "READY", artifact_hash=manifest["modelArtifactHash"]
+            )
+            status = "READY"
+    return {"modelId": spec.model_id, "modelVersionId": model_version_id,
+            "modelArtifactHash": manifest["modelArtifactHash"], "packageId": package_id, "status": status}
+
+
 def import_package(config: AppConfig, package_id: str) -> dict[str, Any]:
     from stock_trading.research.artifacts import validate_model_artifacts
     from stock_trading.research.config import expected_qlib_contract, resolve_model_spec, strategy_contract_hash
@@ -157,6 +268,8 @@ def import_package(config: AppConfig, package_id: str) -> dict[str, Any]:
         if _digest(source) != package_id:
             raise ValueError("模型包已变化，请重新上传")
     manifest = inspect_package(archive_path)
+    if manifest["version"] == "model-deployment-v4":
+        return _import_prediction_package(config, archive_path, package_id, manifest)
     spec = resolve_model_spec(manifest["modelId"])
     if (manifest.get("timeContractVersion") != TRADING_TIME_CONTRACT
             or manifest.get("strategyContractHash") != strategy_contract_hash(spec)
@@ -244,4 +357,4 @@ def import_package(config: AppConfig, package_id: str) -> dict[str, Any]:
             "modelArtifactHash": manifest["modelArtifactHash"], "packageId": package_id,
             "status": status}
 
-# AI_GENERATE_END---2 -----
+# AI_GENERATE_END---2 -------

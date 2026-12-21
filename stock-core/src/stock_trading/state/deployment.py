@@ -1,4 +1,4 @@
-# AI_GENERATE_START---3 -----
+# AI_GENERATE_START---3 ------
 
 from __future__ import annotations
 
@@ -11,7 +11,9 @@ from pathlib import Path
 from stock_trading.config import AppConfig, TRADING_TIME_CONTRACT
 from stock_trading.research.artifacts import validate_model_artifacts
 from stock_trading.research.config import (
+    L1_TUSHARE_DIRECTION_PREDICTION,
     ModelSpec,
+    PredictionModelSpec,
     expected_qlib_contract,
     resolve_model_spec,
     strategy_contract_hash,
@@ -22,6 +24,17 @@ _MODEL_FILES = (
     "test_predictions.parquet",
 )
 _PROJECT_ROOT = Path(__file__).resolve().parents[3]
+_PREDICTION_FILES = ("model.pkl", "metrics.json", "model_manifest.json", "test_predictions.parquet")
+_PREDICTION_DEPENDENCIES = ("numpy", "pandas", "pyarrow", "pyqlib", "scikit-learn")
+_PREDICTION_METRIC_FIELDS = {
+    "modelId", "datasetId", "algorithm", "model", "featureSet", "trainingObjective",
+    "featureContract", "targetContract", "featureNames", "segments", "trainRows",
+    "validRows", "testRows", "positiveClass", "modelArtifactHash", "trainedAt", "scoreSemantics",
+}
+_PREDICTION_MANIFEST_FIELDS = {
+    "modelId", "datasetId", "featureContract", "targetContract", "featureNames",
+    "segments", "modelArtifactHash", "parameters",
+}
 
 
 def _digest(path: Path) -> str:
@@ -51,8 +64,71 @@ def model_runtime_dependencies(spec: ModelSpec) -> tuple[str, ...]:
     return names
 
 
+def _validate_prediction_contents(model_dir: Path, spec: PredictionModelSpec) -> dict[str, object]:
+    import pickle
+    import pyarrow.parquet as pq
+
+    validate_model_artifacts(model_dir, spec)
+    metrics = json.loads((model_dir / "metrics.json").read_text(encoding="utf-8"))
+    training = json.loads((model_dir / "model_manifest.json").read_text(encoding="utf-8"))
+    if (not isinstance(metrics, dict) or set(metrics) != _PREDICTION_METRIC_FIELDS
+            or not isinstance(training, dict) or set(training) != _PREDICTION_MANIFEST_FIELDS):
+        raise ValueError("预测模型制品元数据字段不匹配")
+    if metrics["model"] != "LogisticRegression" or metrics["featureSet"] != spec.feature_contract:
+        raise ValueError("预测模型登记字段不匹配")
+    if any(metrics[key] != training[key] for key in (
+        "modelId", "datasetId", "featureContract", "targetContract", "featureNames", "segments", "modelArtifactHash"
+    )):
+        raise ValueError("预测模型制品元数据不一致")
+    if set(training["parameters"]) != {"C", "max_iter", "random_state"}:
+        raise ValueError("预测模型训练参数无效")
+    if set(metrics["segments"]) != {
+        "train_start", "train_end", "valid_start", "valid_end", "test_start", "test_end"
+    }:
+        raise ValueError("预测模型时间分段无效")
+    columns = set(pq.read_schema(model_dir / "test_predictions.parquet").names)
+    if columns != {"datetime", "instrument", "score", "model_rank", "model_id", "model_artifact_hash", "generated_at", "label"}:
+        raise ValueError("预测模型测试制品字段不匹配")
+    with (model_dir / "model.pkl").open("rb") as stream:
+        model = pickle.load(stream)
+    if not isinstance(model, dict) or set(model) != {
+        "model_type", "pipeline", "feature_names", "feature_contract", "target_contract", "model_id", "dataset_id"
+    }:
+        raise ValueError("预测模型制品包含不支持的字段")
+    return metrics
+
+
+def _build_prediction_package(config: AppConfig, destination: Path, spec: PredictionModelSpec) -> dict[str, object]:
+    model_dir = spec.model_dir(config.model_dir)
+    _validate_prediction_contents(model_dir, spec)
+    destination.mkdir(parents=True, exist_ok=True)
+    if any(destination.iterdir()):
+        raise ValueError("交付暂存目录必须为空")
+    target = destination / "models" / "trained" / spec.model_id
+    target.mkdir(parents=True)
+    for name in _PREDICTION_FILES:
+        shutil.copy2(model_dir / name, target / name)
+    metrics = _validate_prediction_contents(target, spec)
+    dependencies = {}
+    for name in _PREDICTION_DEPENDENCIES:
+        try:
+            dependencies[name] = version(name)
+        except PackageNotFoundError:
+            raise ValueError(f"缺少模型运行依赖：{name}") from None
+    files = {path.relative_to(destination).as_posix(): _digest(path) for path in target.iterdir()}
+    manifest = {
+        "version": "model-deployment-v4", "modelId": spec.model_id, "datasetId": spec.dataset_id,
+        "featureContract": spec.feature_contract, "targetContract": spec.target_contract,
+        "modelArtifactHash": metrics["modelArtifactHash"], "dependencies": dependencies, "files": files,
+    }
+    _write_json(target / "deployment_manifest.json", manifest)
+    return {"manifest": manifest}
+
+
 def build_deployment_package(config: AppConfig, destination: Path) -> dict[str, object]:
     """在空目录构建激活模型及其交付清单。"""
+    if config.active_model_id == L1_TUSHARE_DIRECTION_PREDICTION.model_id:
+        return _build_prediction_package(config, destination, L1_TUSHARE_DIRECTION_PREDICTION)
     spec = resolve_model_spec(config.active_model_id)
     model_dir = spec.model_dir(config.model_dir)
     validate_model_artifacts(model_dir, spec)
@@ -108,4 +184,4 @@ def build_deployment_package(config: AppConfig, destination: Path) -> dict[str, 
     _write_json(target_model / "deployment_manifest.json", manifest)
     return {"manifest": manifest}
 
-# AI_GENERATE_END---3 -----
+# AI_GENERATE_END---3 ------

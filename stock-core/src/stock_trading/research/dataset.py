@@ -1,4 +1,4 @@
-# AI_GENERATE_START--------------------- ----------------------------------------
+# AI_GENERATE_START--------------------- ------------------------------------------
 
 from __future__ import annotations
 
@@ -26,6 +26,7 @@ from stock_trading.utils.logging_utils import set_log_context, should_log_progre
 from stock_trading.research.config import (
     MIN_QLIB_TRADING_DAYS,
     ModelSpec,
+    PredictionModelSpec,
     expected_qlib_contract,
 )
 
@@ -40,6 +41,22 @@ BASIC_FEATURE_FIELDS = (
     "signed_log_ps_ttm",
     "signed_log_pcf_ncf_ttm",
 )
+TUSHARE_DIRECTION_BASIC_FEATURE_FIELDS = (
+    "turnover_rate",
+    "volume_ratio",
+    "log_circulating_market_value",
+    "signed_log_pe_ttm",
+    "signed_log_pb_mrq",
+    "signed_log_ps_ttm",
+)
+
+
+def prediction_basic_features(feature_contract: str) -> tuple[str, ...]:
+    if feature_contract == "alpha158-daily-basic-no-pcf-v1":
+        return TUSHARE_DIRECTION_BASIC_FEATURE_FIELDS
+    raise ValueError(f"不支持的预测特征合同：{feature_contract}")
+
+
 TRADABILITY_FEATURE_FIELDS = (
     "distance_to_upper_limit",
     "daily_gap_return",
@@ -209,11 +226,24 @@ class Minute1MorningPathAlpha158(Alpha158):
 def build_labels(
     observation: pd.DataFrame,
     calendar: pd.DatetimeIndex,
-    spec: ModelSpec,
+    spec: ModelSpec | PredictionModelSpec,
 ) -> pd.Series:
-    """严格按模型绑定的唯一策略生成 T+1 标签。"""
+    """按模型目标生成标签。"""
     if observation.empty:
         return pd.Series(index=calendar, dtype="float32", name="label")
+    if isinstance(spec, PredictionModelSpec):
+        if spec.target_contract != "next-trading-day-close-direction-v1":
+            raise ValueError(f"不支持的预测目标：{spec.target_contract}")
+        close = pd.to_numeric(observation["close"], errors="coerce").reindex(calendar)
+        factor = pd.to_numeric(observation["factor"], errors="coerce").reindex(calendar)
+        tomorrow = close.shift(-1)
+        next_factor = factor.shift(-1)
+        valid = (
+            np.isfinite(close) & np.isfinite(tomorrow) & close.gt(0) & tomorrow.gt(0)
+            & np.isfinite(factor) & np.isfinite(next_factor)
+            & factor.gt(0) & factor.eq(next_factor) & tomorrow.ne(close)
+        )
+        return tomorrow.gt(close).astype("float32").where(valid).rename("label")
     if spec.strategy.price_benchmark == "daily-vwap":
         return _daily_vwap_labels(observation, calendar)
     if spec.strategy.price_benchmark == "window-vwap":
@@ -531,7 +561,7 @@ class QlibBinaryStore:
         self,
         market_store: ParquetMarketStore,
         target: Path,
-        spec: ModelSpec,
+        spec: ModelSpec | PredictionModelSpec,
     ) -> None:
         self._market_store = market_store
         self._target = target
@@ -542,13 +572,17 @@ class QlibBinaryStore:
             "minute5": MINUTE5_QLIB_FIELDS,
             "minute1_morning": MINUTE1_MORNING_QLIB_FIELDS,
         }
-        self._qlib_fields = (
-            MINUTE5_TRADABILITY_QLIB_FIELDS
-            if self._feature_frequency == "minute5"
-            and spec.training_objective == "two_stage"
-            else fields_by_frequency[self._feature_frequency]
-        )
-        self._expected_contract = expected_qlib_contract(spec)
+        if isinstance(spec, PredictionModelSpec):
+            self._qlib_fields = QLIB_BASE_FIELDS + prediction_basic_features(spec.feature_contract) + ("label",)
+            self._expected_contract = f"prediction-v1:{spec.dataset_id}:{spec.feature_contract}:{spec.target_contract}"
+        else:
+            self._qlib_fields = (
+                MINUTE5_TRADABILITY_QLIB_FIELDS
+                if self._feature_frequency == "minute5"
+                and spec.training_objective == "two_stage"
+                else fields_by_frequency[self._feature_frequency]
+            )
+            self._expected_contract = expected_qlib_contract(spec)
         self._basic_by_code: dict[str, pd.DataFrame] = {}
 
     def prepare(
@@ -817,10 +851,17 @@ class QlibBinaryStore:
             (daily.index.date >= history_start)
             & (daily.index.date <= end_date)
             & daily["tradestatus"].astype(str).eq("1")
-            & ~daily["is_st"].astype(str).eq("1")
         ]
+        if not isinstance(self._spec, PredictionModelSpec):
+            daily = daily[~daily["is_st"].astype(str).eq("1")]
         factors = self._market_store.read_factors(code).set_index("operate_date")
+        if isinstance(self._spec, PredictionModelSpec):
+            exact = pd.to_numeric(factors["cumulative_factor"], errors="coerce").reindex(daily.index)
+            if exact.isna().any() or not np.isfinite(exact).all() or exact.le(0).any():
+                raise ValueError(f"方向模型需要逐日完整的复权因子：{code}")
         adjusted = self._same_day_daily_features(daily, factors)
+        if isinstance(self._spec, PredictionModelSpec):
+            return self._attach_basic_features(code, adjusted)
         if self._feature_frequency == "daily":
             windows_frame = self._market_store.read_minute_summaries(
                 code, start_date, end_date
@@ -1299,4 +1340,4 @@ class QlibBinaryStore:
             raise
         shutil.rmtree(backup, ignore_errors=True)
 
-# AI_GENERATE_END--------------------- ----------------------------------------
+# AI_GENERATE_END--------------------- ------------------------------------------

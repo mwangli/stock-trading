@@ -1,4 +1,4 @@
-# AI_GENERATE_START- -----------
+# AI_GENERATE_START- ------------
 
 from __future__ import annotations
 
@@ -12,8 +12,11 @@ import pandas as pd
 from stock_trading.config import WINDOW_CONTRACT
 from stock_trading.market.models import (
     DAILY_CONTRACT_BAOSTOCK,
+    DAILY_CONTRACT_TUSHARE,
     FACTOR_CONTRACT_BAOSTOCK,
+    FACTOR_CONTRACT_TUSHARE,
     STOCK_CONTRACT_BAOSTOCK,
+    STOCK_CONTRACT_TUSHARE,
 )
 from stock_trading.market.transform import (
     MINUTE1_MORNING_FEATURE_CONTRACT,
@@ -317,10 +320,19 @@ def stock_basics_valid(store, snapshot_date: date) -> bool:
         return False
     if not frame["code"].astype(str).str.match(r"^(sh|sz)\.\d{6}$").all():
         return False
-    return (
+    sources = frame["source_contract"]
+    if sources.eq(STOCK_CONTRACT_BAOSTOCK).all():
+        return bool(frame["snapshot_date"].notna().all() and frame["snapshot_date"].dt.date.eq(snapshot_date).all())
+    current = sources.eq(STOCK_CONTRACT_TUSHARE) & frame["snapshot_date"].dt.date.eq(snapshot_date)
+    previous = frame.loc[~current]
+    historical = previous["status"].astype(str).eq("UNKNOWN") | (
+        previous["out_date"].notna() & previous["out_date"].dt.date.le(snapshot_date)
+    )
+    return bool(
         frame["snapshot_date"].notna().all()
-        and frame["snapshot_date"].dt.date.eq(snapshot_date).all()
-        and frame["source_contract"].eq(STOCK_CONTRACT_BAOSTOCK).all()
+        and sources.isin({STOCK_CONTRACT_BAOSTOCK, STOCK_CONTRACT_TUSHARE}).all()
+        and current.sum() >= 100
+        and historical.all()
     )
 
 def daily_trade_dates(store, code: str, start_date: date, end_date: date) -> set[date]:
@@ -397,7 +409,7 @@ def daily_history_valid(store, code: str, start_date: date, end_date: date) -> b
             and dates.min() <= start_date + timedelta(days=15)
             and dates.le(end_date).any()
             and dates.max() >= end_date
-            and frame["source_contract"].eq(DAILY_CONTRACT_BAOSTOCK).all()
+            and frame["source_contract"].isin({DAILY_CONTRACT_BAOSTOCK, DAILY_CONTRACT_TUSHARE}).all()
         )
 
 def factors_valid(
@@ -864,7 +876,9 @@ def _factor_frame_valid(
             dates.notna().all()
             and factors.notna().all()
             and factors.gt(0).all()
-            and contracts == {FACTOR_CONTRACT_BAOSTOCK}
+            and frame["factor_contract"].notna().all()
+            and bool(contracts)
+            and contracts.issubset({FACTOR_CONTRACT_BAOSTOCK, FACTOR_CONTRACT_TUSHARE})
             and (
                 end_date is None
                 or (
@@ -915,4 +929,4 @@ def _eligible_daily_rows(frame: pd.DataFrame) -> pd.DataFrame:
             & (frame["volume"].astype(float) > 0)
         ]
 
-# AI_GENERATE_END- -----------
+# AI_GENERATE_END- ------------

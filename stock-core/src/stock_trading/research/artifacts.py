@@ -1,4 +1,4 @@
-# AI_GENERATE_START----------- --------------------------
+# AI_GENERATE_START----------- -----------------------------
 
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ import pickle
 import shutil
 import sys
 from dataclasses import asdict
-from datetime import date
+from datetime import date, datetime
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 from uuid import uuid4
@@ -19,6 +19,7 @@ import pyarrow as pa
 from stock_trading.config import AppConfig, TRADING_TIME_CONTRACT
 from stock_trading.research.config import (
     ModelSpec,
+    PredictionModelSpec,
     QLIB_CONTRACT_VERSION,
     RANKING_CONTRACT_VERSION,
     expected_label_contract,
@@ -120,8 +121,76 @@ def prediction_artifact_valid(
     )
 
 
-def model_artifacts_valid(directory: Path, spec: ModelSpec) -> bool:
+def _prediction_model_artifacts_valid(directory: Path, spec: PredictionModelSpec) -> bool:
+    try:
+        if not all((directory / name).is_file() and (directory / name).stat().st_size > 0 for name in _REQUIRED_FILES):
+            return False
+        metrics = json.loads((directory / "metrics.json").read_text(encoding="utf-8"))
+        if not isinstance(metrics, dict):
+            return False
+        if (
+            metrics.get("modelId") != spec.model_id
+            or metrics.get("datasetId") != spec.dataset_id
+            or metrics.get("algorithm") != "LogisticRegression"
+            or metrics.get("trainingObjective") != "direction"
+            or metrics.get("featureContract") != spec.feature_contract
+            or metrics.get("targetContract") != spec.target_contract
+        ):
+            return False
+        feature_names = metrics.get("featureNames")
+        if (
+            not isinstance(feature_names, list)
+            or not feature_names
+            or any(not isinstance(name, str) or not name.strip() for name in feature_names)
+            or len(set(feature_names)) != len(feature_names)
+        ):
+            return False
+        with (directory / "model.pkl").open("rb") as stream:
+            artifact_hash = hashlib.file_digest(stream, "sha256").hexdigest()
+        if metrics.get("modelArtifactHash") != artifact_hash:
+            return False
+        trained_at = datetime.fromisoformat(metrics["trainedAt"])
+        if trained_at.tzinfo is None:
+            return False
+        segments = metrics["segments"]
+        if not isinstance(segments, dict):
+            return False
+        bounds = [
+            date.fromisoformat(segments[key])
+            for key in ("train_start", "train_end", "valid_start", "valid_end", "test_start", "test_end")
+        ]
+        if not (bounds[0] <= bounds[1] < bounds[2] <= bounds[3] < bounds[4] <= bounds[5]):
+            return False
+        frame = pd.read_parquet(
+            directory / "test_predictions.parquet",
+            columns=["datetime", "instrument", "score", "model_rank", "model_id", "model_artifact_hash"],
+        )
+        if frame.empty or frame[["datetime", "instrument", "score", "model_rank", "model_id", "model_artifact_hash"]].isna().any().any():
+            return False
+        if not frame["model_id"].eq(spec.model_id).all() or not frame["model_artifact_hash"].eq(artifact_hash).all():
+            return False
+        if not frame["instrument"].map(lambda item: isinstance(item, str) and bool(item.strip())).all():
+            return False
+        days = pd.to_datetime(frame["datetime"], errors="raise").dt.date
+        if days.isna().any() or not days.between(bounds[4], bounds[5]).all():
+            return False
+        if pd.DataFrame({"day": days, "instrument": frame["instrument"]}).duplicated().any():
+            return False
+        scores = pd.to_numeric(frame["score"], errors="raise")
+        if not scores.between(0.0, 1.0).all():
+            return False
+        ranks = pd.to_numeric(frame["model_rank"], errors="raise")
+        ranked = pd.DataFrame({"day": days, "instrument": frame["instrument"], "score": scores, "rank": ranks})
+        ranked = ranked.sort_values(["day", "score", "instrument"], ascending=[True, False, True])
+        return ranked["rank"].tolist() == (ranked.groupby("day", sort=False).cumcount() + 1).tolist()
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, OverflowError):
+        return False
+
+
+def model_artifacts_valid(directory: Path, spec: ModelSpec | PredictionModelSpec) -> bool:
     """检查模型、指标和测试预测是否属于同一模型配置。"""
+    if isinstance(spec, PredictionModelSpec):
+        return _prediction_model_artifacts_valid(directory, spec)
     try:
         if not all(
             (directory / name).is_file()
@@ -181,12 +250,26 @@ def model_artifacts_valid(directory: Path, spec: ModelSpec) -> bool:
     )
 
 
-def validate_model_artifacts(directory: Path, spec: ModelSpec) -> None:
+def validate_model_artifacts(directory: Path, spec: ModelSpec | PredictionModelSpec) -> None:
     if not model_artifacts_valid(directory, spec):
         raise ValueError(f"训练制品检查失败: {directory}")
     try:
         with (directory / "model.pkl").open("rb") as stream:
             model = pickle.load(stream)
+        if isinstance(spec, PredictionModelSpec):
+            metrics = json.loads((directory / "metrics.json").read_text(encoding="utf-8"))
+            if (
+                not isinstance(model, dict)
+                or model.get("model_type") != "research_linear_raw_rank"
+                or model.get("model_id") != spec.model_id
+                or model.get("dataset_id") != spec.dataset_id
+                or model.get("feature_contract") != spec.feature_contract
+                or model.get("target_contract") != spec.target_contract
+                or model.get("feature_names") != metrics["featureNames"]
+                or 1 not in model["pipeline"].classes_
+            ):
+                raise ValueError("方向预测模型制品结构不匹配")
+            return
         if spec.training_objective == "two_stage" and (
             not isinstance(model, dict)
             or model.get("type") != "two_stage"
@@ -330,4 +413,4 @@ def _fingerprint_hash(payload: object) -> str:
     return hashlib.sha256(encoded).hexdigest()
 
 
-# AI_GENERATE_END----------- --------------------------
+# AI_GENERATE_END----------- -----------------------------
