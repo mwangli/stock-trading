@@ -1,4 +1,4 @@
-# AI_GENERATE_START---------
+# AI_GENERATE_START----------
 
 from __future__ import annotations
 
@@ -6,10 +6,10 @@ import argparse
 import contextlib
 import json
 import logging
+from logging.handlers import TimedRotatingFileHandler
 import os
 import sys
 from pathlib import Path
-from typing import Any
 
 from stock_trading.config import AppConfig, load_project_environment
 from stock_trading.runtime.catalog import catalog
@@ -17,8 +17,9 @@ from stock_trading.runtime.jobs import BusyError, JobStore, execution_lock, now,
 
 
 class _TaskOutput:
-    def __init__(self, stream: Any) -> None:
-        self.stream = stream
+    def __init__(self, handler: logging.Handler, run_id: str) -> None:
+        self.handler = handler
+        self.run_id = run_id
         self.console = sys.stdout if os.getenv("STOCK_CORE_CONSOLE_LOG") == "1" else None
         self.pending = ""
 
@@ -26,12 +27,11 @@ class _TaskOutput:
         self.pending += content
         while "\n" in self.pending:
             line, self.pending = self.pending.split("\n", 1)
-            line = redact(line) + "\n"
-            self.stream.write(line)
-            self.stream.flush()
+            line = redact(line)
+            self.handler.handle(logging.LogRecord("", logging.INFO, "", 0, f"{self.run_id} {line}", (), None))
             if self.console is not None:
                 try:
-                    self.console.write(line)
+                    self.console.write(line + "\n")
                     self.console.flush()
                 except OSError:
                     self.console = None
@@ -40,7 +40,7 @@ class _TaskOutput:
     def flush(self) -> None:
         if self.pending:
             line = redact(self.pending)
-            self.stream.write(line)
+            self.handler.handle(logging.LogRecord("", logging.INFO, "", 0, f"{self.run_id} {line}", (), None))
             if self.console is not None:
                 try:
                     self.console.write(line)
@@ -48,7 +48,7 @@ class _TaskOutput:
                 except OSError:
                     self.console = None
             self.pending = ""
-        self.stream.flush()
+        self.handler.flush()
 
     def isatty(self) -> bool:
         return False
@@ -64,12 +64,14 @@ def run_worker(store: JobStore, run_id: str) -> None:
                 return
             with store.connect() as connection:
                 connection.execute("UPDATE command_run SET status='RUNNING', started_at=? WHERE run_id=?", (now(), run_id))
-            path = store.home / "data/logs/commands" / f"{run_id}.log"
+            path = store.home / "data/logs/commands.log"
             path.parent.mkdir(parents=True, exist_ok=True)
-            with path.open("a", encoding="utf-8") as stream:
+            with contextlib.closing(TimedRotatingFileHandler(
+                path, when="midnight", interval=1, backupCount=30, encoding="utf-8", delay=True
+            )) as command_handler:
                 from stock_trading.utils.logging_utils import LogContextFilter, _ColorFormatter, configure_logging
                 configure_logging(store.home)
-                output = _TaskOutput(stream)
+                output = _TaskOutput(command_handler, run_id)
                 handler = logging.StreamHandler(output)
                 handler.addFilter(LogContextFilter())
                 handler.setFormatter(_ColorFormatter(use_color=False))
@@ -181,4 +183,4 @@ def main() -> None:
 if __name__ == "__main__":
     main()
 
-# AI_GENERATE_END---------
+# AI_GENERATE_END----------

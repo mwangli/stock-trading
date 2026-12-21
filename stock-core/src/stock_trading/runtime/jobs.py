@@ -1,4 +1,4 @@
-# AI_GENERATE_START------
+# AI_GENERATE_START-------
 
 from __future__ import annotations
 
@@ -10,6 +10,7 @@ import re
 import sqlite3
 import subprocess
 import sys
+from collections import deque
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -242,13 +243,27 @@ class JobStore:
 
     def logs(self, run_id: str) -> dict[str, Any]:
         self.get(run_id)
-        path = self.home / "data/logs/commands" / f"{run_id}.log"
-        if not path.exists():
-            return {"lines": []}
-        with path.open("rb") as stream:
-            size = stream.seek(0, 2)
-            stream.seek(max(0, size - 128_000))
-            text = stream.read().decode("utf-8", errors="replace")
-        return {"lines": redact(text.splitlines()[-500:])}
+        legacy_path = self.home / "data/logs/commands" / f"{run_id}.log"
+        if legacy_path.exists():
+            with legacy_path.open("rb") as stream:
+                size = stream.seek(0, 2)
+                stream.seek(max(0, size - 128_000))
+                text = stream.read().decode("utf-8", errors="replace")
+            return {"lines": redact(text.splitlines()[-500:])}
 
-# AI_GENERATE_END------
+        log_dir = self.home / "data/logs"
+        paths = [log_dir / "commands.log", *sorted(log_dir.glob("commands.log.????-??-??"), reverse=True)]
+        prefix = f"{run_id} "
+        lines: deque[str] = deque(maxlen=500)
+        for path in paths:
+            try:
+                with path.open(encoding="utf-8", errors="replace") as stream:
+                    matched = deque((line[len(prefix):].rstrip("\n") for line in stream if line.startswith(prefix)), maxlen=500)
+            except FileNotFoundError:
+                continue
+            lines.extendleft(reversed(list(matched)[-(500 - len(lines)):]))
+            if len(lines) == 500:
+                break
+        return {"lines": redact(list(lines))}
+
+# AI_GENERATE_END-------
