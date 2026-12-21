@@ -358,6 +358,8 @@ class StateStore(SQLiteStateDatabase):
         """按数据价值分级清理 SQLite，并保留活动委托和长期基础事实。"""
         self.initialize()
         task_cutoff = (reference_date - timedelta(days=180)).isoformat()
+        # prediction_rank 只保留 60 天（覆盖最长持有期 + 安全边际），更久历史由 Parquet 制品承载
+        prediction_cutoff = (reference_date - timedelta(days=60)).isoformat()
         history_cutoff = (reference_date - timedelta(days=366 * 5)).isoformat()
         notification_cutoff = datetime.now(UTC).isoformat()
         deleted: dict[str, int] = {}
@@ -368,7 +370,7 @@ class StateStore(SQLiteStateDatabase):
                     "business_date < ? AND status NOT IN ('QUEUED','RUNNING')",
                     task_cutoff,
                 ),
-                ("prediction_rank", "prediction_date < ?", history_cutoff),
+                ("prediction_rank", "prediction_date < ?", prediction_cutoff),
                 ("model_evaluation", "business_date < ?", history_cutoff),
                 (
                     "order_attempt",
@@ -943,6 +945,20 @@ class StateStore(SQLiteStateDatabase):
                 prediction_rows = self._upsert_predictions(
                     connection, model_id, predictions
                 )
+                # 清理超期排名：SQLite 只保留最近 60 天，更久历史由 Parquet 制品承载
+                cutoff_date = (
+                    date.fromisoformat(business_date) - timedelta(days=60)
+                ).isoformat()
+                deleted_old = connection.execute(
+                    "DELETE FROM prediction_rank WHERE prediction_date < ?",
+                    (cutoff_date,),
+                ).rowcount
+                if deleted_old:
+                    LOGGER.info(
+                        "清理超期排名：删除 prediction_date < %s 的 %d 行",
+                        cutoff_date,
+                        deleted_old,
+                    )
                 from stock_trading.state.stock_info import refresh_ranking
                 refresh_ranking(connection)
             self._finish_run(business_key, "SUCCESS", None)
