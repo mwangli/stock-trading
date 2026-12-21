@@ -1,4 +1,4 @@
-# AI_GENERATE_START
+# AI_GENERATE_START-
 
 from __future__ import annotations
 
@@ -68,8 +68,12 @@ class TushareCache:
                     result = json.load(response)
             except (HTTPError, URLError, TimeoutError, OSError, UnicodeError, ValueError):
                 raise RuntimeError("Tushare 请求失败或结果无法确认，未自动重试") from None
-            if not isinstance(result, dict) or result.get("code") != 0:
-                raise RuntimeError("Tushare 接口请求失败，未自动重试")
+            if not isinstance(result, dict):
+                raise RuntimeError(f"Tushare 接口 {api} 返回无效结果，未自动重试")
+            code = result.get("code")
+            if code != 0:
+                error_code = str(code) if type(code) is int else "UNKNOWN"
+                raise RuntimeError(f"Tushare 接口 {api} 请求失败：错误码={error_code}，未自动重试")
             data = result.get("data")
             if not isinstance(data, dict):
                 raise ValueError("Tushare 返回数据无效")
@@ -139,4 +143,4 @@ class TushareCache:
         return record["data"]
 
 
-# AI_GENERATE_END
+# AI_GENERATE_END-
