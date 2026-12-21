@@ -1,4 +1,4 @@
-# AI_GENERATE_START- -------------
+# AI_GENERATE_START-- -------------
 
 from __future__ import annotations
 
@@ -325,8 +325,10 @@ def stock_basics_valid(store, snapshot_date: date) -> bool:
         return bool(frame["snapshot_date"].notna().all() and frame["snapshot_date"].dt.date.eq(snapshot_date).all())
     current = sources.eq(STOCK_CONTRACT_TUSHARE) & frame["snapshot_date"].dt.date.eq(snapshot_date)
     previous = frame.loc[~current]
-    historical = previous["status"].astype(str).eq("UNKNOWN") | (
-        previous["out_date"].notna() & previous["out_date"].dt.date.le(snapshot_date)
+    historical = (
+        previous["status"].astype(str).eq("UNKNOWN")
+        | (previous["out_date"].notna() & previous["out_date"].dt.date.le(snapshot_date))
+        | (previous["security_type"].astype(str).ne("1") & previous["status"].astype(str).eq("0"))
     )
     return bool(
         frame["snapshot_date"].notna().all()
@@ -934,4 +936,4 @@ def _eligible_daily_rows(frame: pd.DataFrame) -> pd.DataFrame:
             & (frame["volume"].astype(float) > 0)
         ]
 
-# AI_GENERATE_END- -------------
+# AI_GENERATE_END-- -------------
