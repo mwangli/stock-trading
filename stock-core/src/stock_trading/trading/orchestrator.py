@@ -1,4 +1,4 @@
-# AI_GENERATE_START---5---------- ------------------------------
+# AI_GENERATE_START---5---------- -------------------------------
 
 from __future__ import annotations
 
@@ -70,7 +70,7 @@ class LiveTradingOrchestrator:
         self._market_store = ParquetMarketStore(config.market_dir)
 
     def select_targets(
-        self, business_date: date, side: str
+        self, business_date: date, side: str, excluded_instruments: set[str] | None = None
     ) -> dict[str, object]:
         if side not in {"BUY", "SELL"}:
             raise ValueError("交易方向必须是 BUY 或 SELL")
@@ -79,7 +79,7 @@ class LiveTradingOrchestrator:
         )
         if side == "SELL":
             return self._select_sell_targets(business_date)
-        return self._select_afternoon_buy_target(business_date)
+        return self._select_afternoon_buy_target(business_date, excluded_instruments or set())
 
     def _select_sell_targets(self, business_date: date) -> dict[str, object]:
         decision_time = shanghai_now().time().replace(tzinfo=None)
@@ -181,7 +181,9 @@ class LiveTradingOrchestrator:
     def _holding_trade_days(self, buy_date: date, business_date: date) -> int:
         return count_holding_trade_days(buy_date, business_date)
 
-    def _select_afternoon_buy_target(self, business_date: date) -> dict[str, object]:
+    def _select_afternoon_buy_target(
+        self, business_date: date, excluded_instruments: set[str]
+    ) -> dict[str, object]:
         """从完整横截面排名选择最高分可买目标，不保存五档价格和委托数量。"""
         candidates = self._prediction_candidates(business_date)
         sold_instruments = self._sold_instruments_today(business_date)
@@ -190,7 +192,7 @@ class LiveTradingOrchestrator:
         existing_target = self._existing_buy_target(
             business_date, int(candidates[0]["model_version_id"])
         )
-        if existing_target is not None:
+        if existing_target is not None and existing_target not in excluded_instruments:
             if existing_target in sold_instruments:
                 rejected.append(
                     {"instrument": existing_target, "reason": "SOLD_SAME_DAY"}
@@ -223,6 +225,9 @@ class LiveTradingOrchestrator:
             instrument = normalize_instrument(candidate["instrument"])
             model_rank = int(candidate["model_rank"])
             score = float(candidate["score"])
+            if instrument in excluded_instruments:
+                rejected.append({"instrument": instrument, "modelRank": model_rank, "reason": "BROKER_PERMISSION_DENIED"})
+                continue
             if instrument in sold_instruments:
                 rejected.append(
                     {
@@ -429,4 +434,4 @@ class LiveTradingOrchestrator:
             "targets": [target] if target else [],
             "rejected": rejected,
         }
-# AI_GENERATE_END---5---------- ------------------------------
+# AI_GENERATE_END---5---------- -------------------------------

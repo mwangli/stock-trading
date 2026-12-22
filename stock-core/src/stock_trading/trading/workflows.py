@@ -1,8 +1,9 @@
-# AI_GENERATE_START-- --
+# AI_GENERATE_START-- ---
 
 from __future__ import annotations
 
 import logging
+import re
 from dataclasses import replace
 from datetime import date, time
 
@@ -13,10 +14,10 @@ from stock_trading.market.domain import live_codes, normalize_instrument, shangh
 from stock_trading.market.storage import ParquetMarketStore
 from stock_trading.research.model import create_research_model
 from stock_trading.research.config import ModelSpec
-from stock_trading.state.store import StateStore
+from stock_trading.state.store import ORDER_ACTIVE_STATUSES, StateStore
 from stock_trading.trading.execution import OrderExecutionOrchestrator
 from stock_trading.trading.orchestrator import LiveTradingOrchestrator
-from stock_trading.trading.post_trade import BrokerOrderSyncService, BrokerPermissionSyncService
+from stock_trading.trading.post_trade import BrokerOrderSyncService, BrokerPermissionSyncService, _is_permission_denial
 from stock_trading.utils.notifications import push_execution_result
 from stock_trading.state.workflows import _record_task
 
@@ -132,6 +133,34 @@ def sync_permission_workflow(
 
 
 
+def _permission_rejected(status: object, error: object) -> bool:
+    message = str(error or "")
+    match = re.search(r"错误码=(-?\d+)", message)
+    return status == "REJECTED" and match is not None and _is_permission_denial(match.group(1), message)
+
+
+def _permission_exclusions(store: StateStore, broker: ZXBrokerClient, business_date: date) -> set[str]:
+    attempts = [
+        row for row in store.list_order_intents()
+        if row["business_date"] == business_date.isoformat() and row["side"] == "BUY"
+    ]
+    denied = {
+        normalize_instrument(str(row["instrument"])) for row in attempts
+        if _permission_rejected(row["status"], row["error_message"])
+    }
+    if not denied:
+        return denied
+    if any(row["status"] in ORDER_ACTIVE_STATUSES or row["status"] == "FILLED" for row in attempts):
+        raise ValueError("存在未完成或已成交买入委托，不能切换买入目标")
+    if any(normalize_instrument(str(row["instrument"])) in denied and row["status"] != "REJECTED" for row in attempts):
+        raise ValueError("被拒股票存在其他委托尝试，不能确认未成交")
+    for order in broker.get_today_orders():
+        if order.direction == "BUY" and (order.order_time is None or order.order_time.date() == business_date):
+            if int(order.filled_quantity or 0) > 0 or order.status not in {"REJECTED", "CANCELLED"}:
+                raise ValueError("券商存在未终结或已成交买入委托，不能切换买入目标")
+    return denied
+
+
 def trading_workflow(
     config: AppConfig, spec: ModelSpec, business_date: date, side: str
 ) -> dict[str, object]:
@@ -179,18 +208,30 @@ def trading_workflow(
         account_snapshot["frozen_amount"],
     )
     model = create_research_model(config, spec)
-    selection = LiveTradingOrchestrator(
-        config, store, broker, spec.model_id, model.qlib_dir, spec.strategy
-    ).select_targets(business_date, side)
+    selector = LiveTradingOrchestrator(config, store, broker, spec.model_id, model.qlib_dir, spec.strategy)
+    excluded = _permission_exclusions(store, broker, business_date) if side == "BUY" else set()
+    selection = selector.select_targets(business_date, side, excluded)
     executed: list[dict[str, object]] = []
-    for target in selection["targets"]:
-        target_strategy = strategy
-        if side == "SELL":
-            target_strategy = replace(target_strategy, sell_window=tuple(target["sellWindow"]))
-        execution = OrderExecutionOrchestrator(config, store, broker, target_strategy)
-        result = execution.execute_target(business_date, target)
-        executed.append(result)
-        push_execution_result(config, business_date, result)
+    while selection["targets"]:
+        switch_candidate = False
+        for target in selection["targets"]:
+            target_strategy = strategy
+            if side == "SELL":
+                target_strategy = replace(target_strategy, sell_window=tuple(target["sellWindow"]))
+            execution = OrderExecutionOrchestrator(config, store, broker, target_strategy)
+            result = execution.execute_target(business_date, target)
+            executed.append(result)
+            push_execution_result(config, business_date, result)
+            attempts = result["attempts"]
+            if side == "BUY" and attempts and _permission_rejected(result["status"], attempts[-1].get("errorMessage")):
+                excluded = _permission_exclusions(store, broker, business_date)
+                if normalize_instrument(str(target["instrument"])) not in excluded:
+                    raise ValueError("未能确认权限拒单记录，不能切换买入目标")
+                LOGGER.info("券商确认股票权限不足，继续筛选下一候选：已排除=%d", len(excluded))
+                switch_candidate = True
+        if not switch_candidate:
+            break
+        selection = selector.select_targets(business_date, side, excluded)
     LOGGER.info(
         "实时交易窗口完成：目标数=%d；执行结果数=%d",
         len(selection["targets"]),
@@ -213,4 +254,4 @@ def _build_broker(config: AppConfig) -> ZXBrokerClient:
 
 
 # AI_GENERATE_END----------------------------------------------- -------------------------------------
-# AI_GENERATE_END-- --
+# AI_GENERATE_END-- ---
