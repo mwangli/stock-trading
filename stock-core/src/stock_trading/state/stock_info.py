@@ -1,10 +1,9 @@
-# AI_GENERATE_START--
+# AI_GENERATE_START---
 
 from __future__ import annotations
 
 import sqlite3
 from contextlib import closing
-from datetime import datetime, timezone
 from decimal import Decimal
 from pathlib import Path
 
@@ -17,9 +16,9 @@ def refresh_stock_info(market_dir: Path, state_db_path: Path, *, initialize_only
     if initialize_only and state_db_path.is_file():
         with closing(sqlite3.connect(state_db_path.resolve().as_uri() + "?mode=ro", uri=True)) as connection:
             table = connection.execute(
-                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='stock_info_meta'"
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='stock_info'"
             ).fetchone()
-            if table and connection.execute("SELECT 1 FROM stock_info_meta WHERE singleton=1").fetchone():
+            if table and connection.execute("SELECT 1 FROM stock_info LIMIT 1").fetchone():
                 return False
     stocks_path = market_dir / "raw/stock/stocks.parquet"
     if not stocks_path.is_file():
@@ -86,6 +85,7 @@ def refresh_stock_info(market_dir: Path, state_db_path: Path, *, initialize_only
         if isinstance(item, Decimal):
             return float(item)
         return item.item() if hasattr(item, "item") else item
+    snapshot_date = latest.date().isoformat()
     rows = []
     for row in joined.to_dict("records"):
         code = str(row["code"])
@@ -95,15 +95,16 @@ def refresh_stock_info(market_dir: Path, state_db_path: Path, *, initialize_only
         price, previous = value(row["close"]), value(row["preclose"])
         rows.append((code, value(row["snapshot_date"]), value(row["ipo_date"]), value(row["code_name"]),
                      "SH" if code.lower().startswith("sh.") else "SZ", value(row["market_category"]),
-                     latest.date().isoformat(), price, price - previous if price is not None and previous is not None else None,
+                     snapshot_date, price, price - previous if price is not None and previous is not None else None,
                      (price - previous) / previous * 100 if price is not None and previous not in (None, 0) else None,
                      value(row["volume"]), value(row["amount"]), value(row["turnover_rate"]),
                      value(row["volume_ratio"]), value(row["circulating_market_value"]), scope))
     database = SQLiteStateDatabase(state_db_path)
     database.initialize_schema(SCHEMA, SCHEMA_VERSION, SCHEMA_MIGRATIONS)
     with database._connect() as connection:
-        current = connection.execute("SELECT as_of_date FROM stock_info_meta WHERE singleton=1").fetchone()
-        if current and (initialize_only or (current[0] and current[0] > latest.date().isoformat())):
+        connection.execute("BEGIN IMMEDIATE")
+        current_date = connection.execute("SELECT MAX(update_time) FROM stock_info").fetchone()[0]
+        if current_date and (initialize_only or current_date > snapshot_date):
             return False
         connection.execute("DELETE FROM stock_info")
         connection.executemany(
@@ -112,11 +113,6 @@ def refresh_stock_info(market_dir: Path, state_db_path: Path, *, initialize_only
                circulating_market_value,permission_scope) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
             rows,
         )
-        connection.execute(
-            """INSERT INTO stock_info_meta(singleton,as_of_date,updated_at) VALUES(1,?,?)
-               ON CONFLICT(singleton) DO UPDATE SET as_of_date=excluded.as_of_date,updated_at=excluded.updated_at""",
-            (latest.date().isoformat(), datetime.now(timezone.utc).isoformat()),
-        )
     return True
 
-# AI_GENERATE_END--
+# AI_GENERATE_END---

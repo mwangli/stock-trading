@@ -1,4 +1,4 @@
-# AI_GENERATE_START- ---------------
+# AI_GENERATE_START-- ---------------
 
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Iterator
 
 
-SCHEMA_VERSION = 18
+SCHEMA_VERSION = 19
 _MODEL_ID_MIGRATION = """
 ALTER TABLE model_version ADD COLUMN model_id TEXT NOT NULL DEFAULT 'legacy';
 ALTER TABLE model_evaluation ADD COLUMN model_id TEXT NOT NULL DEFAULT 'legacy';
@@ -229,11 +229,6 @@ CREATE TABLE IF NOT EXISTS stock_info (
     permission_scope TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_stock_info_price ON stock_info(price);
-CREATE TABLE IF NOT EXISTS stock_info_meta (
-    singleton INTEGER PRIMARY KEY CHECK(singleton = 1),
-    as_of_date TEXT,
-    updated_at TEXT NOT NULL
-);
 """
 
 _STOCK_INFO_MIGRATION = _LEGACY_STOCK_INFO_SCHEMA + """
@@ -264,6 +259,12 @@ SCHEMA_MIGRATIONS = {
     for version, migration in SCHEMA_MIGRATIONS.items()
 }
 SCHEMA_MIGRATIONS[17] = _RANK_MIGRATION
+_STOCK_INFO_META_MIGRATION = "DROP TABLE IF EXISTS stock_info_meta;"
+SCHEMA_MIGRATIONS = {
+    version: migration + _STOCK_INFO_META_MIGRATION
+    for version, migration in SCHEMA_MIGRATIONS.items()
+}
+SCHEMA_MIGRATIONS[18] = _STOCK_INFO_META_MIGRATION
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS runtime_model (
@@ -585,4 +586,4 @@ class SQLiteStateDatabase:
         finally:
             connection.close()
 
-# AI_GENERATE_END- ---------------
+# AI_GENERATE_END-- ---------------

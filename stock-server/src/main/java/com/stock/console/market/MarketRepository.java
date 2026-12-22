@@ -201,8 +201,8 @@ public class MarketRepository {
             String metadataSql = """
                     SELECT info.as_of_date, runtime.model_id, version.id AS model_version_id,
                            prediction.prediction_date AS ranking_date, prediction.execution_date
-                    FROM stock_info_meta info
-                    LEFT JOIN runtime_model runtime ON runtime.singleton = info.singleton
+                    FROM (SELECT MAX(update_time) AS as_of_date FROM stock_info) info
+                    LEFT JOIN runtime_model runtime ON runtime.singleton = 1
                     LEFT JOIN model_version version
                       ON version.model_id = runtime.model_id AND version.artifact_hash = runtime.artifact_hash
                     LEFT JOIN prediction_rank prediction ON prediction.id = (
@@ -213,15 +213,12 @@ public class MarketRepository {
                           AND execution_date IS NOT NULL AND execution_date <> ''
                         ORDER BY prediction_date DESC, execution_date DESC LIMIT 1
                     )
-                    WHERE info.singleton = 1
                     """;
             try (PreparedStatement statement = connection.prepareStatement(metadataSql)) {
-                List<Map<String, Object>> metadataRows = rows(statement);
-                if (metadataRows.isEmpty() || metadataRows.get(0).get("as_of_date") == null
-                        || metadataRows.get(0).get("as_of_date").toString().isBlank()) {
-                    throw new IllegalStateException("股票信息快照不存在");
-                }
-                metadata = metadataRows.get(0);
+                metadata = rows(statement).get(0);
+            }
+            if (metadata.get("as_of_date") == null || metadata.get("as_of_date").toString().isBlank()) {
+                throw new IllegalStateException("股票信息快照不存在");
             }
             Map<String, Object> result = emptyInstrumentPage(page, pageSize, metadata.get("as_of_date").toString());
             result.put("modelId", metadata.get("model_id"));
