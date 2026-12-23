@@ -1,4 +1,5 @@
-# AI_GENERATE_START------ ----------------------------------
+# AI_GENERATE_START------ -----------------------------------
+
 from __future__ import annotations
 
 import base64
@@ -26,6 +27,7 @@ from stock_trading.broker.parser import (
     is_header_or_empty,
     parse_order_rows,
     parse_position_rows,
+    parse_today_order_rows,
 )
 from stock_trading.config import AppConfig
 from stock_trading.utils.logging_utils import set_log_context
@@ -236,7 +238,7 @@ class ZXBrokerClient:
 
     def get_today_orders(self):
         LOGGER.info("正在读取券商当日委托")
-        orders = parse_order_rows(
+        orders = parse_today_order_rows(
             self._query_rows(
                 ACTION_QUERY_TODAY_ORDERS,
                 {
@@ -730,4 +732,4 @@ def _parse_five_level_prices(
     if any(price is None or price <= 0 for price in bids + asks):
         raise BrokerProtocolError("券商未返回完整五档行情")
     return bids, asks
-# AI_GENERATE_END------ ----------------------------------
+# AI_GENERATE_END------ -----------------------------------

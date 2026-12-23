@@ -1,4 +1,5 @@
-# AI_GENERATE_START -------
+# AI_GENERATE_START --------
+
 from __future__ import annotations
 
 import base64
@@ -92,6 +93,42 @@ def parse_position_rows(rows: Iterable[str]) -> tuple[BrokerPosition, ...]:
             )
         )
     return tuple(positions)
+
+
+def parse_today_order_rows(rows: Iterable[str]) -> tuple[BrokerOrder, ...]:
+    records = iter(row for row in rows if row.strip())
+    header = [field.strip() for field in split_row(next(records, None))]
+    if not header:
+        return ()
+    required = (
+        "合同编号", "名称", "委托状态", "委托", "数量", "时间", "均价",
+        "成交数量", "股票代码", "方向", "股东代码", "市场类型", "委托日期",
+    )
+    if any(header.count(name) != 1 for name in required):
+        raise ValueError("券商当日委托表头不符合已验证格式")
+    indices = [header.index(name) for name in required]
+    orders: list[BrokerOrder] = []
+    for row in records:
+        fields = split_row(row)
+        if len(fields) != len(header):
+            raise ValueError("券商当日委托字段数量与表头不一致")
+        (order_id, name, raw_status, price, quantity, order_time, fill_price,
+         filled_quantity, code, direction, account, market, order_date) = (
+            fields[index] for index in indices
+        )
+        parsed_price = parse_decimal(price)
+        parsed_quantity = parse_integer(quantity)
+        parsed_time = _date_time(order_date, order_time)
+        if not order_id.strip() or not code.strip() or parsed_price is None or parsed_quantity is None or parsed_time is None:
+            raise ValueError("券商当日委托缺少有效的关键字段")
+        orders.append(BrokerOrder(
+            order_id=_text(order_id), stock_code=_text(code), stock_name=_text(name),
+            direction=_direction(direction), order_price=parsed_price, order_quantity=parsed_quantity,
+            average_fill_price=parse_decimal(fill_price), filled_quantity=parse_integer(filled_quantity),
+            raw_status=_text(raw_status), status=_order_status(raw_status), shareholder_account=_text(account),
+            market=_text(market), order_time=parsed_time,
+        ))
+    return tuple(orders)
 
 
 def parse_order_rows(rows: Iterable[str]) -> tuple[BrokerOrder, ...]:
@@ -322,4 +359,4 @@ def _minute_slots(value: str, trade_date: date) -> tuple[datetime, ...]:
             slots.append(current)
             current += timedelta(minutes=1)
     return tuple(slots)
-# AI_GENERATE_END -------
+# AI_GENERATE_END --------
