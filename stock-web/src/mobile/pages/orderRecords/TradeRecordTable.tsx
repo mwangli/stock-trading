@@ -3,7 +3,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import dayjs from 'dayjs';
 import { Button, DatePicker, Empty, Input, Pagination, Space, Spin, Table, Typography } from 'antd';
 import type { ColumnsType } from 'antd/es/table';
-import { SearchOutlined } from '@ant-design/icons';
+import { RightOutlined, SearchOutlined } from '@ant-design/icons';
 import request from '@shared/utils/request';
 import type { ApiResponse } from '@shared/utils/api';
 import { formatDateTime } from '@shared/utils/dateTime';
@@ -70,22 +70,17 @@ const buildDefaultFilters = (): TradeFilters => {
   };
 };
 
-const money = (value?: number) => value == null
-  ? '-'
-  : `¥${Number(value).toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
-const signedMoney = (value: number) => `${value >= 0 ? '+' : '-'}¥${Math.abs(value).toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+const amountFormat = new Intl.NumberFormat('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const priceText = (value?: number) => value == null ? '—' : amountFormat.format(value);
+const money = (value?: number) => value == null ? '-' : `¥${amountFormat.format(value)}`;
+const signedMoney = (value: number) => `${value < 0 ? '-' : value > 0 ? '+' : ''}¥${amountFormat.format(Math.abs(value))}`;
 const timestamp = (value?: string) => {
   const parsed = value ? Date.parse(value) : Number.NaN;
   return Number.isFinite(parsed) ? parsed : 0;
 };
 const percent = (value?: number) => value == null ? '-' : `${(Number(value) * 100).toFixed(2)}%`;
-const signedPercent = (value?: number) => value == null
-  ? '-'
-  : `${value >= 0 ? '+' : ''}${percent(value)}`;
 const days = (value?: number) => value == null ? '-' : `${Math.trunc(Number(value))} 天`;
-const compactDate = (value?: string) => value && dayjs(value).isValid()
-  ? dayjs(value).format('YYYY-MM-DD')
-  : '-';
+const compactDate = (value?: string) => value && dayjs(value).isValid() ? dayjs(value).format('MM-DD') : '—';
 const dailyReturn = (returnRate: number, holdingDays?: number) => {
   if (!holdingDays || holdingDays <= 0 || returnRate <= -1) return returnRate;
   return Math.pow(1 + returnRate, 1 / holdingDays) - 1;
@@ -283,9 +278,9 @@ const TradeRecordTable: React.FC = () => {
         { key: 'buyAmount', label: localizedText('买入金额', 'Buy amount'), value: money(item.buyAmount) },
         { key: 'sellAmount', label: localizedText('卖出金额', 'Sell amount'), value: money(item.sellAmount) },
         { key: 'totalFee', label: localizedText('手续费', 'Fees'), value: money(item.totalFee) },
-        { key: 'grossProfit', label: localizedText('收益', 'Profit'), value: hasSell ? profit(item.grossProfit) : '-' },
+        { key: 'grossProfit', label: localizedText('毛收益', 'Gross profit'), value: hasSell ? profit(item.grossProfit) : '-' },
         { key: 'netProfit', label: localizedText('净收益', 'Net profit'), value: hasSell ? profit(item.netProfit) : '-' },
-        { key: 'grossReturnRate', label: localizedText('收益率', 'Return'), value: hasSell ? rate(item.grossReturnRate) : '-' },
+        { key: 'grossReturnRate', label: localizedText('毛收益率', 'Gross return'), value: hasSell ? rate(item.grossReturnRate) : '-' },
         { key: 'returnRate', label: localizedText('净收益率', 'Net return'), value: hasSell ? rate(item.returnRate) : '-' },
         { key: 'holdingDays', label: localizedText('持仓时间', 'Holding period'), value: days(item.holdingDays) },
         { key: 'grossDailyReturnRate', label: localizedText('日收益率', 'Daily return'), value: hasSell ? rate(item.grossDailyReturnRate) : '-' },
@@ -386,8 +381,8 @@ const TradeRecordTable: React.FC = () => {
             <strong>{page.total} 笔</strong>
           </div>
           <div className="order-records-mobile-lead-item order-records-mobile-lead-result">
-            <span>累计收益</span>
-            <strong className={cumulativeGrossProfit >= 0 ? 'is-up' : 'is-down'}>
+            <span>{localizedText('累计毛收益', 'Cumulative gross profit')}</span>
+            <strong className={cumulativeGrossProfit > 0 ? 'is-up' : cumulativeGrossProfit < 0 ? 'is-down' : undefined}>
               {signedMoney(cumulativeGrossProfit)}
             </strong>
           </div>
@@ -397,55 +392,50 @@ const TradeRecordTable: React.FC = () => {
             <div className="order-records-mobile-state"><Spin /></div>
           ) : records.length > 0 ? (
             <>
-              {records.map((item) => (
-                <article
-                  className="order-records-mobile-row"
-                  key={item.tradeKey}
-                >
-                  <span className="order-records-mobile-row-main">
-                    <strong>{item.stockName || item.stockCode || '-'}</strong>
-                    <small>{item.stockCode}</small>
-                  </span>
-                  <span className="order-records-mobile-row-prices">
-                    <span className="order-records-mobile-row-sell-time">
-                      <small>{item.lastSellTime ? '卖出时间' : '买入时间'}</small>
-                      <strong>{compactDate(item.lastSellTime ?? item.buyTime)}</strong>
-                    </span>
-                    <span>
-                      <small>买入</small>
-                      <strong>{money(item.buyPrice)}</strong>
-                    </span>
-                    <span>
-                      <small>卖出</small>
-                      <strong>{item.soldQuantity > 0 ? money(item.averageSellPrice) : '-'}</strong>
-                    </span>
-                    <span>
-                      <small>持仓</small>
-                      <strong>{days(item.holdingDays)}</strong>
-                    </span>
-                  </span>
-                  <span className="order-records-mobile-row-result">
-                    <span className="order-records-mobile-row-result-line">
-                      <small>收益</small>
-                      <strong className={item.soldQuantity <= 0 ? 'is-neutral' : item.grossProfit >= 0 ? 'is-up' : 'is-down'}>
-                        {item.soldQuantity > 0 ? signedMoney(item.grossProfit) : '持仓中'}
-                      </strong>
-                      <small className={item.soldQuantity <= 0 ? 'is-neutral' : item.grossProfit >= 0 ? 'is-up' : 'is-down'}>
-                        {item.soldQuantity > 0 ? signedPercent(item.grossReturnRate) : '-'}
-                      </small>
-                    </span>
-                    <span className="order-records-mobile-row-result-line">
-                      <small>净收益</small>
-                      <strong className={item.soldQuantity <= 0 ? 'is-neutral' : item.netProfit >= 0 ? 'is-up' : 'is-down'}>
-                        {item.soldQuantity > 0 ? signedMoney(item.netProfit) : '-'}
-                      </strong>
-                      <small className={item.soldQuantity <= 0 ? 'is-neutral' : item.netProfit >= 0 ? 'is-up' : 'is-down'}>
-                        {item.soldQuantity > 0 ? signedPercent(item.returnRate) : '-'}
-                      </small>
-                    </span>
-                  </span>
-                </article>
-              ))}
+              <p className="order-records-mobile-legend">
+                {localizedText('已卖显示卖出日，持仓显示买入日。价格单位：元。', 'Date is the sell date for closed trades and buy date for holdings. Prices in CNY.')}
+              </p>
+              <div className="order-records-mobile-ledger" data-no-page-swipe>
+                <table aria-label={localizedText('交易记录', 'Trade records')}>
+                  <thead>
+                    <tr>
+                      <th scope="col">{localizedText('股票', 'Stock')}</th>
+                      <th scope="col">{localizedText('日期', 'Date')}</th>
+                      <th scope="col" className="order-records-mobile-number">{localizedText('买入 → 卖出', 'Buy → Sell')}</th>
+                      <th scope="col" className="order-records-mobile-number">{localizedText('净收益', 'Net profit')}</th>
+                      <th aria-hidden="true" />
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {records.map((item) => {
+                      const hasSell = item.soldQuantity > 0;
+                      const stockName = item.stockName || item.stockCode || '—';
+                      const netTone = item.netProfit > 0 ? 'is-up' : item.netProfit < 0 ? 'is-down' : 'is-neutral';
+                      return (
+                        <tr className="order-records-mobile-row" key={item.tradeKey} onClick={() => openTradeDetail(item)}>
+                          <th scope="row">
+                            <button
+                              type="button"
+                              className="order-records-mobile-stock"
+                              aria-label={localizedText(`查看 ${stockName} 交易详情`, `View trade details for ${stockName}`)}
+                            >
+                              {stockName}
+                            </button>
+                          </th>
+                          <td>{compactDate(item.lastSellTime ?? item.buyTime)}</td>
+                          <td className="order-records-mobile-number">
+                            {`${priceText(item.buyPrice)} → ${priceText(hasSell ? item.averageSellPrice : undefined)}`}
+                          </td>
+                          <td className={`order-records-mobile-number order-records-mobile-net ${hasSell ? netTone : 'is-held'}`}>
+                            {hasSell ? signedMoney(item.netProfit) : localizedText('持仓中', 'Holding')}
+                          </td>
+                          <td className="order-records-mobile-chevron" aria-hidden="true"><RightOutlined /></td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
               {(records.length < page.total || loadingMore) && (
                 <div
                   ref={loadMoreTriggerRef}

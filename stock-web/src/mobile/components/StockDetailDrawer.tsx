@@ -239,7 +239,7 @@ const StockDetailDrawer: React.FC<StockDetailDrawerProps> = ({ stock, onClose })
             <Descriptions
               bordered
               size="small"
-              column={businessColumnCount}
+              column={businessColumnCount === 2 ? { xs: 1, sm: 2 } : 1}
               title={businessTitle}
               labelStyle={{ width: businessColumnCount === 1 ? 112 : 96 }}
               items={businessItems?.map((item) => ({
