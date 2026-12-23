@@ -26,22 +26,25 @@ import java.util.Map;
 public class TradingFacts {
 
     private static final Logger LOGGER = LoggerFactory.getLogger(TradingFacts.class);
-    private static final String POSITIONS_SQL = """
+    private static final String OPEN_BUYS_CTE = """
             WITH realized_buys AS (
                 SELECT buy_date AS trade_date, buy_order_id AS broker_order_id,
                        sum(quantity) AS matched_quantity
                 FROM trading.realized_trade
                 GROUP BY buy_date, buy_order_id
             ), open_buys AS (
-                SELECT orders.instrument, orders.stock_name, orders.market,
+                SELECT orders.trade_date, orders.broker_order_id, orders.instrument,
+                       orders.stock_name, orders.market, orders.model_version_id,
                        orders.average_fill_price,
                        orders.filled_quantity - coalesce(realized_buys.matched_quantity, 0) AS quantity,
-                       orders.updated_at
+                       orders.order_time, orders.created_at, orders.updated_at
                 FROM trading.broker_order orders
                 LEFT JOIN realized_buys USING(trade_date, broker_order_id)
                 WHERE orders.direction = 'BUY'
                   AND orders.filled_quantity > coalesce(realized_buys.matched_quantity, 0)
             )
+            """;
+    private static final String POSITIONS_SQL = OPEN_BUYS_CTE + """
             SELECT instrument, max(stock_name) AS stock_name,
                    sum(quantity) AS quantity, sum(quantity) AS available_quantity,
                    0 AS frozen_quantity,
@@ -261,19 +264,8 @@ public class TradingFacts {
                        market, order_time, orders.updated_at, 'BROKER' AS source,
                        NULL AS total_fee
                 FROM trading.broker_order orders
-                UNION ALL
-                SELECT client_order_id AS broker_order_id, instrument, NULL AS stock_name,
-                       side, price, quantity, NULL AS average_fill_price,
-                       NULL AS filled_quantity, status, error_message AS raw_status,
-                       NULL AS market, created_at AS order_time, updated_at, 'LOCAL' AS source,
-                       0 AS total_fee
-                FROM trading.order_attempt attempt
-                WHERE attempt.broker_order_id IS NULL
-                   OR NOT EXISTS (
-                       SELECT 1 FROM trading.broker_order orders
-                       WHERE orders.broker_order_id = attempt.broker_order_id
-                   )
-                ORDER BY updated_at DESC
+                WHERE filled_quantity > 0 AND average_fill_price > 0
+                ORDER BY order_time DESC, broker_order_id
                 """, limit);
     }
 
@@ -291,19 +283,29 @@ public class TradingFacts {
     }
 
     public List<Map<String, Object>> trades(int limit) {
-        return withHoldingDays(query("""
-                SELECT trade.trade_key, trade.model_version_id, trade.instrument,
-                       buy_order.stock_name, trade.buy_order_id, trade.sell_order_id,
-                       trade.buy_date, trade.sell_date, trade.quantity,
-                       trade.buy_price, trade.sell_price, trade.buy_fee, trade.sell_fee,
-                       trade.cost_basis, trade.sell_amount, trade.gross_profit,
-                       trade.net_profit, trade.gross_return, trade.net_return,
-                       trade.buy_time, trade.sell_time, trade.created_at, trade.updated_at
-                FROM trading.realized_trade trade
-                LEFT JOIN trading.broker_order buy_order
-                  ON buy_order.trade_date = trade.buy_date
-                 AND buy_order.broker_order_id = trade.buy_order_id
-                ORDER BY trade.sell_time DESC, trade.trade_key
+        return withHoldingDays(query(OPEN_BUYS_CTE + """
+                SELECT * FROM (
+                    SELECT trade.trade_key, trade.model_version_id, trade.instrument,
+                           buy_order.stock_name, trade.buy_order_id, trade.sell_order_id,
+                           trade.buy_date, trade.sell_date, trade.quantity,
+                           trade.buy_price, trade.sell_price, trade.buy_fee, trade.sell_fee,
+                           trade.cost_basis, trade.sell_amount, trade.gross_profit,
+                           trade.net_profit, trade.gross_return, trade.net_return,
+                           trade.buy_time, trade.sell_time, trade.created_at, trade.updated_at
+                    FROM trading.realized_trade trade
+                    LEFT JOIN trading.broker_order buy_order
+                      ON buy_order.trade_date = trade.buy_date
+                     AND buy_order.broker_order_id = trade.buy_order_id
+                    UNION ALL
+                    SELECT 'OPEN:' || trade_date || ':' || broker_order_id,
+                           model_version_id, instrument, stock_name, broker_order_id, NULL,
+                           trade_date, NULL, quantity,
+                           average_fill_price, NULL, NULL, NULL,
+                           average_fill_price * quantity, NULL, NULL, NULL, NULL, NULL,
+                           order_time, NULL, created_at, updated_at
+                    FROM open_buys
+                ) AS trades
+                ORDER BY coalesce(sell_time, buy_time) DESC, trade_key
                 """, limit));
     }
 

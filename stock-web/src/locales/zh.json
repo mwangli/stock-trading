@@ -146,7 +146,7 @@
     "runsEmpty": "暂无训练记录"
   },
   "tradeRecords": {
-    "subtitle": "按 FIFO 规则将已成交历史订单汇总为买入批次交易记录",
+    "subtitle": "展示待卖出的买入成交，以及按 FIFO 配对的已完成交易",
     "searchPlaceholder": "股票代码或名称",
     "empty": "暂无已组装交易记录",
     "columns": {

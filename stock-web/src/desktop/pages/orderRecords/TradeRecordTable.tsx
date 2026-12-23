@@ -26,8 +26,8 @@ interface TradeRecord {
   buyPrice: number;
   averageSellPrice?: number;
   buyAmount: number;
-  sellAmount: number;
-  totalFee: number;
+  sellAmount?: number;
+  totalFee?: number;
   grossProfit: number;
   netProfit: number;
   grossReturnRate: number;
@@ -122,7 +122,7 @@ const TradeRecordTable: React.FC = () => {
       const mappedRecords: TradeRecord[] = (response.data ?? []).map((item) => {
         const quantity = Number(item.quantity ?? 0);
         const buyTime = String(item.buy_time ?? item.buy_date ?? '');
-        const sellTime = String(item.sell_time ?? item.sell_date ?? '');
+        const sellTime = String(item.sell_time ?? item.sell_date ?? '') || undefined;
         const netReturn = Number(item.net_return ?? 0);
         const grossReturn = Number(item.gross_return ?? 0);
         const holdingDays = item.holding_days == null
@@ -136,13 +136,13 @@ const TradeRecordTable: React.FC = () => {
           firstSellTime: sellTime,
           lastSellTime: sellTime,
           buyQuantity: quantity,
-          soldQuantity: quantity,
-          remainingQuantity: 0,
+          soldQuantity: sellTime ? quantity : 0,
+          remainingQuantity: sellTime ? 0 : quantity,
           buyPrice: Number(item.buy_price ?? 0),
-          averageSellPrice: Number(item.sell_price ?? 0),
+          averageSellPrice: item.sell_price == null ? undefined : Number(item.sell_price),
           buyAmount: Number(item.cost_basis ?? 0),
-          sellAmount: Number(item.sell_amount ?? 0),
-          totalFee: Number(item.buy_fee ?? 0) + Number(item.sell_fee ?? 0),
+          sellAmount: item.sell_amount == null ? undefined : Number(item.sell_amount),
+          totalFee: sellTime ? Number(item.buy_fee ?? 0) + Number(item.sell_fee ?? 0) : undefined,
           grossProfit: Number(item.gross_profit ?? 0),
           netProfit: Number(item.net_profit ?? 0),
           grossReturnRate: grossReturn,
@@ -320,7 +320,7 @@ const TradeRecordTable: React.FC = () => {
       render: (name?: string) => <span className="order-records-stock-name">{name || '-'}</span>,
     },
     { title: '买入时间', dataIndex: 'buyTime', key: 'buyTime', width: 180, render: formatDateTime },
-    { title: '卖出时间', dataIndex: 'lastSellTime', key: 'lastSellTime', width: 180, render: (value?: string) => value ? formatDateTime(value) : <Typography.Text type="secondary">待卖出</Typography.Text> },
+    { title: '卖出时间', dataIndex: 'lastSellTime', key: 'lastSellTime', width: 180, render: (value?: string) => value ? formatDateTime(value) : '-' },
     { title: '买入价格', dataIndex: 'buyPrice', key: 'buyPrice', width: 120, className: 'trade-record-number', render: money },
     { title: '卖出价格', dataIndex: 'averageSellPrice', key: 'averageSellPrice', width: 120, className: 'trade-record-number', render: money },
     { title: '收益', dataIndex: 'grossProfit', key: 'grossProfit', width: 125, className: 'trade-record-number', render: (value: number, item) => item.soldQuantity > 0 ? <strong className="trade-record-result">{profit(value)}</strong> : '-' },

@@ -20,7 +20,7 @@ interface BrokerOrder {
   orderQuantity: number;
   filledQuantity: number;
   averageFillPrice?: number;
-  transactionAmount: number;
+  transactionAmount?: number;
   commission?: number;
   status: string;
   orderTime: string;
@@ -115,7 +115,7 @@ const OrderHistoryTable: React.FC = () => {
           orderQuantity: quantity,
           filledQuantity,
           averageFillPrice,
-          transactionAmount: (averageFillPrice ?? price) * (filledQuantity || quantity),
+          transactionAmount: averageFillPrice != null && filledQuantity > 0 ? averageFillPrice * filledQuantity : undefined,
           commission: item.total_fee == null ? undefined : Number(item.total_fee),
           status: String(item.status ?? item.raw_status ?? ''),
           orderTime: String(item.order_time ?? item.updated_at ?? ''),

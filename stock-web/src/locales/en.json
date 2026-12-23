@@ -146,7 +146,7 @@
     "runsEmpty": "No training records"
   },
   "tradeRecords": {
-    "subtitle": "Aggregate filled orders into FIFO trade records",
+    "subtitle": "View open buys and completed FIFO trades",
     "searchPlaceholder": "Stock code or name",
     "empty": "No assembled trade records",
     "columns": {
