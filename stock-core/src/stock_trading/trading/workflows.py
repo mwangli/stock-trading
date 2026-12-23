@@ -1,4 +1,4 @@
-# AI_GENERATE_START-- ---
+# AI_GENERATE_START-- ----
 
 from __future__ import annotations
 
@@ -237,6 +237,25 @@ def trading_workflow(
         len(selection["targets"]),
         len(executed),
     )
+    post_trade_sync: dict[str, object] = {"status": "SKIPPED"}
+    if any(
+        result["status"] == "FILLED"
+        or any(attempt["status"] != "REJECTED" for attempt in result["attempts"])
+        for result in executed
+    ):
+        LOGGER.info("开始交易后订单同步：日期=%s；方向=%s", business_date, side)
+        try:
+            summary = BrokerOrderSyncService(config, store, broker).sync_today(business_date)
+        except Exception as exc:
+            error_type = type(exc).__name__
+            post_trade_sync = {"status": "FAILED", "errorType": error_type}
+            LOGGER.error("交易后订单同步失败：日期=%s；方向=%s；异常类型=%s", business_date, side, error_type)
+        else:
+            post_trade_sync = {"status": "SUCCESS", "summary": summary}
+            LOGGER.info(
+                "交易后订单同步完成：日期=%s；方向=%s；新增订单=%s；更新订单=%s",
+                business_date, side, summary["insertedOrders"], summary["updatedOrders"],
+            )
     return {
         "modelId": spec.model_id,
         "businessDate": business_date.isoformat(),
@@ -245,6 +264,7 @@ def trading_workflow(
         "accountSnapshot": account_snapshot,
         "selection": selection,
         "executed": executed,
+        "postTradeSync": post_trade_sync,
     }
 
 
@@ -254,4 +274,4 @@ def _build_broker(config: AppConfig) -> ZXBrokerClient:
 
 
 # AI_GENERATE_END----------------------------------------------- -------------------------------------
-# AI_GENERATE_END-- ---
+# AI_GENERATE_END-- ----
